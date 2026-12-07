@@ -88,7 +88,7 @@ Sign in yourself; your user answers in the chat, not in the browser. In order:
 2. No saved login: in T3, call `request_secret` with `delivery: "file"` and two fields, `username` (`secret: false`) and `password`, and a `reason` naming the site and account. Store each with `bx secret set <site> <field> --file <path>`, delete the files, then fill as in step 1. Ask only when a page needs a login.
 3. Passkey offered: skip it (a phone's passkey needs Bluetooth range of this server). Click "Try another way", "Use your password" or "Other options" and pick a password or code.
 4. 2FA code: if the site has a `totp` field, `v=$(bx totp <site>) && bx ab -s <name> -- fill @e7 -- "$v"`. Otherwise call `request_secret` with one field, `code` (`delivery: "file"`), and a `reason` naming the site and where the code arrives (app, SMS, email). Fill it at once (codes expire), then delete the file. The first time for a site, add that its setup key would let agents make the codes (below); don't ask for the key itself.
-5. "Approve on your phone": tell your user in the chat which site and device (`send_to_user` in T3), then `snapshot` every few seconds until the page moves on.
+5. "Approve on your phone": in T3, ask with your question tool (as in the live view below): which site and device, options `Done` and `Can't do it`; then `snapshot`. Outside T3, tell your user in the chat, then `snapshot` every few seconds until the page moves on.
 6. Anything else: a CAPTCHA or bot check, a page you can't work out, or no `request_secret` (outside T3): use the live view below.
 
 ### 2FA setup key (when your user offers one)
@@ -108,10 +108,13 @@ Never print secret values in chat, logs, commits or screenshots.
 
 For human checks and pages you can't get past yourself. `bx check -s <name>` reports `challenge` by matching text, so confirm with a snapshot first.
 
-1. `bx handoff -s <name> --reason "<what your user should do>"` prints an `id` and a live-view `url` (tailnet only, expires in 30 min). It brings your tab (or the sign-in popup it opened) to the front for your user; while they watch, every agent waits.
-2. Show your user the link immediately, in a message that stays visible: in T3 call `send_to_user`; otherwise end your reply with it. As a subagent, finish and return the link, the handoff `id`, your session name and the profile if not `default`: your parent shows the link, runs `bx wait --id <id>`, then continues with `bx ab -s <session>` (or resumes you).
-3. `bx wait --id <id>` returns within 100 s with `"handoff"`: `pending` (run it again), `done` (continue), `expired` or `cancelled` (ask your user, then hand off again), `none` (the service restarted: `bx ab -s <name> -- tab new <url>`, then hand off again). `"tab"` shows your tab's state. `service not running` means it is restarting: retry in a few seconds.
-4. If another agent's handoff is open on the profile, `bx handoff` refuses: wait a minute and retry. While your user is in a live view, every command on that profile fails with "Your user is in a live view": wait a minute and retry. To withdraw yours: `bx handoff --cancel --id <id>`.
+1. `bx handoff -s <name> --reason "<what your user should do>"` prints an `id` and a live-view `url` (tailnet only, expires in 30 min). It brings your tab (or the sign-in popup it opened) to the front for your user; while they watch, every agent waits. In T3, end the reason with "then pick Done in T3".
+2. In T3, ask with your question tool, so the thread shows "Needs input" (a `send_to_user` followed by `bx wait` leaves it on "Working" and your user never notices): Claude Code `AskUserQuestion`, Codex `request_user_input_async` (then end your turn; the answer arrives as your next message). Put what to do and the link in the question itself (it may be all they see), with options `Done` and `Can't do it`. Then:
+   - `Done`: `bx wait --id <id> --timeout 5`. `done`: continue. `pending` (they skipped the live view's own Done button): close the view with `bx handoff --cancel --id <id>`, then continue. Check your tab with a snapshot either way.
+   - `Can't do it` or anything else: `bx handoff --cancel --id <id>` and read what they wrote.
+3. Outside T3, end your reply with the link. As a subagent without a question tool, finish and return the link, the handoff `id`, your session name and the profile if not `default`: your parent asks your user (step 2) or runs `bx wait --id <id>`, then continues with `bx ab -s <session>` (or resumes you).
+4. `bx wait --id <id>` (outside T3) returns within 100 s with `"handoff"`: `pending` (run it again), `done` (continue), `expired` or `cancelled` (ask your user, then hand off again), `none` (the service restarted: `bx ab -s <name> -- tab new <url>`, then hand off again). `"tab"` shows your tab's state. `service not running` means it is restarting: retry in a few seconds.
+5. If another agent's handoff is open on the profile, `bx handoff` refuses: wait a minute and retry. While your user is in a live view, every command on that profile fails with "Your user is in a live view": wait a minute and retry. To withdraw yours: `bx handoff --cancel --id <id>`.
 
 The profile keeps the session afterwards, so this should be rare. Don't try to solve CAPTCHAs or bot checks yourself; hand them off.
 
