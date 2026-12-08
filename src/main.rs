@@ -294,7 +294,7 @@ fn t3_next(v: &mut Value, profile: &str, id: &str) {
     if std::env::var_os("T3CODE_THREAD_ID").is_some() {
         let p = if profile == "default" { String::new() } else { format!(" -p {profile}") };
         v["next"] = json!(format!(
-            "In T3, don't loop `bx wait`: the thread shows Working and your user misses this. Ask now with your question tool (Claude Code AskUserQuestion; Codex request_user_input_async, then end your turn), the url and what to do in the question, options Done and Can't do it (a subagent without one returns the url, id, session and profile to its parent). On any answer: `bx handoff{p} --cancel --id {id}`, then snapshot your tab."
+            "In T3, don't loop `bx wait`: the thread shows Working and your user misses this. Ask now with your question tool (url in the question, options Done / Can't do it); without one, return the url and id to your parent. On any answer: `bx handoff{p} --cancel --id {id}`."
         ));
     }
 }
