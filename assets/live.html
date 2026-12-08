@@ -20,13 +20,14 @@
   form input { flex: 1; min-width: 0; font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--fg); }
   #screen { flex: 1; min-height: 0; background: #000; }
   #status { color: var(--muted); font-size: 13px; }
+  #paste { position: fixed; left: -100px; width: 1px; height: 1px; opacity: 0; }
 </style>
 </head>
 <body>
 <header>
   <div class="why"><b>Profile: {{PROFILE}}</b><span>{{REASON}}</span><span title="Other agents wait while this page is open and shown">Need another page? Click + in the tab bar (your browser may keep ctrl+T).</span></div>
   <form id="typer" autocomplete="off">
-    <input id="text" placeholder="Type into the focused field" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <input id="text" placeholder="Type or paste into the focused field" autocapitalize="off" autocorrect="off" spellcheck="false">
     <button type="submit">Send</button>
     <button type="button" data-key="65293">⏎</button>
     <button type="button" data-key="65288">⌫</button>
@@ -36,6 +37,7 @@
   <button class="done" id="done">Done</button>
 </header>
 <div id="screen"></div>
+<textarea id="paste" tabindex="-1" aria-hidden="true"></textarea>
 <script type="module">
   import RFB from '/novnc/core/rfb.js';
   const base = location.pathname.replace(/\/$/, '');
@@ -78,14 +80,38 @@
   connect(); active();
   document.addEventListener('visibilitychange', () => document.hidden ? pause('paused while this page is hidden') : active());
   for (const e of ['keydown', 'pointerdown', 'touchstart']) document.addEventListener(e, active, true);
-  // Phones have no VNC keyboard: send typed text as key presses.
-  const keysym = (ch) => { const c = ch.codePointAt(0); return c < 0x100 ? c : 0x01000000 + c; };
+  // Text arrives as key presses: phones have no VNC keyboard, and pasted text typed this way works
+  // in any field, in any script (x11vnc's clipboard is Latin-1 only, and races Chrome's paste).
+  const keysym = (ch) => { const c = ch.codePointAt(0); return c === 10 ? 0xff0d : c === 9 ? 0xff09 : c < 0x100 ? c : 0x01000000 + c; };
+  const type = (text) => { for (const ch of text.replace(/\r/g, '')) rfb.sendKey(keysym(ch)); };
+  // ctrl/cmd+V on the screen types his clipboard (noVNC alone forwards the keys, which paste the
+  // remote one). The paste event carries the text in every browser with no permission prompt, but
+  // only fires in an editable element: the keypress moves focus to a hidden one first.
+  const sink = document.getElementById('paste');
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.code !== 'KeyV' || e.target.closest('input')) return;
+    e.stopPropagation(); // keeps it from noVNC; the browser's own paste still happens
+    sink.focus();
+  }, true);
+  sink.addEventListener('keyup', () => rfb.focus()); // no paste event (an image, nothing copied)
+  sink.addEventListener('paste', (e) => {
+    e.preventDefault();
+    const text = e.clipboardData.getData('text/plain');
+    rfb.focus();
+    if (!live || !text) return;
+    // Release the ctrl/cmd/shift noVNC sent down, or the text types as shortcuts. On Windows noVNC
+    // holds a ctrl press back 100 ms (in case AltGr follows): wait for it first.
+    setTimeout(() => {
+      for (const k of [0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffeb, 0xffec]) rfb.sendKey(k, null, false);
+      type(text);
+    }, 150);
+  });
   document.getElementById('typer').addEventListener('submit', (e) => {
     e.preventDefault();
     const box = document.getElementById('text');
     // noVNC drops keys while not connected: keep the text (a login code) for a retry.
     if (!live) { status.textContent = 'not connected: text kept; Send again once it says live'; return; }
-    for (const ch of box.value) rfb.sendKey(keysym(ch));
+    type(box.value);
     box.value = '';
     rfb.focus();
   });
