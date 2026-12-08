@@ -64,6 +64,13 @@ watch_off; must $BX ab -p $P -s web-b0000001 -- click body   # after he leaves, 
 # another tab (paused), and held again once it's shown.
 V="$BX ab -p viewer -s web-v0000001 --"; gate() { $BX ab -p $P -s web-b0000001 -- eval 1 2>&1 | grep -c "is in a live view"; }
 must $V open "http://127.0.0.1:$LIVE/live/$TOKEN"; sleep 3; shown=$(gate)
+# ctrl+V on the screen types his clipboard into his page, any script.
+F=$(front); node $H/front.mjs "$PORT" field "$F"
+# He copies with ctrl+C from the page's text box (agent-browser's clipboard needs a focused https page).
+paste() { must $V eval "text.value = '$1'; text.select()"; must $V press Control+c
+  must $V eval "text.value = ''; document.querySelector('#screen canvas').focus()"; must $V press Control+v; sleep 1; }
+paste 'pasted ok'; paste ' → ü'; got=$(node $H/front.mjs "$PORT" value "$F")
+[ "$got" = 'pasted ok → ü' ] && echo "ok    ctrl+V on the live view pastes his clipboard" || { echo "FAIL  pasted '$got', want 'pasted ok → ü'"; fails=$((fails+1)); }
 VT=$($V tab list --json | jq -r '.data.tabs[] | select(.url | test("/live/")) | .tabId')
 must $V eval "document.body.insertAdjacentHTML('beforeend', '<a id=away target=_blank href=about:blank>away</a>')"
 must $V click '#away'; sleep 2; hidden=$(gate)
