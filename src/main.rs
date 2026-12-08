@@ -213,9 +213,19 @@ async fn run() -> Result<()> {
                 (Some(s), false) => Some(session_tab(&p.profile, s).await?),
                 _ => None,
             };
-            call("POST", "/handoff", json!({ "profile": p.profile, "reason": reason, "url": url, "target": target, "cancel": cancel, "id": id })).await?
+            let mut v = call("POST", "/handoff", json!({ "profile": p.profile, "reason": reason, "url": url, "target": target, "cancel": cancel, "id": id })).await?;
+            if let (false, Some(id)) = (cancel, v["id"].as_str().map(String::from)) {
+                t3_next(&mut v, &p.profile, &id);
+            }
+            v
         }
-        Cmd::Wait { p, id, timeout } => call("POST", "/wait", json!({ "profile": p.profile, "id": id, "timeout": timeout })).await?,
+        Cmd::Wait { p, id, timeout } => {
+            let mut v = call("POST", "/wait", json!({ "profile": p.profile, "id": id, "timeout": timeout })).await?;
+            if let (true, Some(id)) = (v["handoff"] == "pending", &id) {
+                t3_next(&mut v, &p.profile, id);
+            }
+            v
+        }
         Cmd::Stop(p) => call("POST", "/stop", json!({ "profile": p.profile })).await?,
         Cmd::List => call("GET", "/list", json!({})).await?,
         Cmd::Bench { names, runs, fresh, list } => {
@@ -275,6 +285,18 @@ async fn run() -> Result<()> {
     };
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())
+}
+
+/// In T3 Code, a handoff must show as "Needs input": a `bx wait` loop shows "Working" and the user
+/// misses it. Said here as well as in the skill, because an agent keeps the skill text it loaded
+/// when its session began, and a long session never sees a newer one.
+fn t3_next(v: &mut Value, profile: &str, id: &str) {
+    if std::env::var_os("T3CODE_THREAD_ID").is_some() {
+        let p = if profile == "default" { String::new() } else { format!(" -p {profile}") };
+        v["next"] = json!(format!(
+            "In T3, don't loop `bx wait`: the thread shows Working and your user misses this. Ask now with your question tool (Claude Code AskUserQuestion; Codex request_user_input_async, then end your turn), the url and what to do in the question, options Done and Can't do it. On any answer: `bx handoff{p} --cancel --id {id}`, then snapshot your tab."
+        ));
+    }
 }
 
 /// bx owns the session and browser: these would move the session where `bx check/handoff/shot`
