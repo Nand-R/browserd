@@ -98,6 +98,15 @@ enum Cmd {
         #[arg(long, default_value_t = 100)]
         timeout: u64,
     },
+    /// Close a dialog of Chrome's own over your tab (passkey / security key prompt): presses Escape
+    /// in its window, which `bx ab -- press` can't reach. The page sees it as cancelled.
+    Dismiss {
+        #[command(flatten)]
+        p: P,
+        /// Your session (from `bx session`).
+        #[arg(short, long)]
+        session: String,
+    },
     /// Close the profile's browser (the profile stays on disk). Other agents may be using it.
     Stop(P),
     /// Running browsers and known profiles.
@@ -225,6 +234,10 @@ async fn run() -> Result<()> {
                 t3_next(&mut v, &p.profile, id);
             }
             v
+        }
+        Cmd::Dismiss { p, session } => {
+            let target = session_tab(&p.profile, &session).await?;
+            call("POST", "/dismiss", json!({ "profile": p.profile, "target": target })).await?
         }
         Cmd::Stop(p) => call("POST", "/stop", json!({ "profile": p.profile })).await?,
         Cmd::List => call("GET", "/list", json!({})).await?,

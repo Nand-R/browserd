@@ -42,10 +42,11 @@ handoff_of web-a0000001
 must $BX ab -p $P -s web-b0000001 -- open https://example.net/
 watch_on; expect "his tab back on top when his view connects (an agent's tab covered it)" 0.5 example.com
 # While he watches, every agent command is refused with the retry message: open, eval, click, a
-# new session's first command.
+# new session's first command, and `bx dismiss` (its Escape would land in his view).
 n=0; held $BX ab -p $P -s web-b0000001 -- open https://example.net/x && n=$((n+1)); held $BX ab -p $P -s web-b0000001 -- eval 1 && n=$((n+1))
 held $BX ab -p $P -s web-b0000001 -- click body && n=$((n+1)); held $BX ab -p $P -s web-b0000002 -- open https://example.net/new && n=$((n+1))
-[ $n = 4 ] && echo "ok    while he watches, agents' commands get the retry message" || { echo "FAIL  only $n/4 agent commands refused while he watched"; fails=$((fails+1)); }
+held $BX dismiss -p $P -s web-b0000001 && n=$((n+1))
+[ $n = 5 ] && echo "ok    while he watches, agents' commands get the retry message" || { echo "FAIL  only $n/5 agent commands refused while he watched"; fails=$((fails+1)); }
 # His typing reaches only his page while agents keep trying (clicks, new tabs).
 node $H/front.mjs "$PORT" field example.com; python3 $H/keys.py "$VNC" slow:$abc$abc & KP=$!
 while kill -0 $KP 2>/dev/null; do $BX ab -p $P -s web-b0000001 -- click body >/dev/null 2>&1; $BX ab -p $P -s web-d$(openssl rand -hex 4) -- open https://example.net/typing >/dev/null 2>&1; sleep 0.3; done

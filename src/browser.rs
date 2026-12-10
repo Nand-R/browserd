@@ -180,7 +180,7 @@ impl Browser {
 }
 
 /// A raw X11 connection to a profile's Xvfb (it runs without auth): just the few requests the
-/// handoff needs to tell which window holds the keyboard.
+/// handoff and `bx dismiss` need (which window holds the keyboard, raising one, a key press).
 struct X(tokio::net::UnixStream);
 
 fn u32_at(b: &[u8], i: usize) -> u32 {
@@ -213,9 +213,19 @@ impl X {
     async fn ask(&mut self, op: u8, args: &[u32]) -> Option<([u8; 32], Vec<u8>)> {
         self.send(op, 0, args).await?;
         let mut head = [0u8; 32];
-        self.0.read_exact(&mut head).await.ok()?;
-        if head[0] != 1 {
-            return None;
+        // Events come to every client unasked (a key press sends MappingNotify): skip them.
+        loop {
+            self.0.read_exact(&mut head).await.ok()?;
+            match head[0] & 0x7f {
+                0 => return None, // an error
+                1 => break,
+                35 => {
+                    // GenericEvent: longer than 32 bytes.
+                    let mut rest = vec![0u8; u32_at(&head, 4) as usize * 4];
+                    self.0.read_exact(&mut rest).await.ok()?;
+                }
+                _ => {}
+            }
         }
         let mut extra = vec![0u8; u32_at(&head, 4) as usize * 4];
         self.0.read_exact(&mut extra).await.ok()?;
@@ -281,6 +291,25 @@ pub async fn x_raise(display: u32, window: u32) {
         x.ask(43, &[]).await // a reply: both were handled
     };
     let _ = tokio::time::timeout(Duration::from_millis(300), go).await;
+}
+
+/// Presses Escape as a real key (XTEST) in whichever window has the keyboard. It closes Chrome's
+/// own dialogs, which page-level key presses (CDP) never reach: the passkey / security key prompt.
+pub async fn x_escape(display: u32) -> Result<()> {
+    let go = async {
+        let mut x = X::open(display).await?;
+        // QueryExtension("XTEST"): the name's length, then the name padded to 4 bytes.
+        let (ext, _) = x.ask(98, &[5, u32::from_le_bytes(*b"XTES"), u32::from_le_bytes(*b"T\0\0\0")]).await?;
+        if ext[8] != 1 {
+            return None;
+        }
+        // XTestFakeInput: KeyPress (2) then KeyRelease (3) of keycode 9, Escape in Xvfb's keymap.
+        for kind in [2u32, 3] {
+            x.send(ext[9], 2, &[kind | 9 << 8, 0, 0, 0, 0, 0, 0, 0]).await?;
+        }
+        x.ask(43, &[]).await // a reply: the key was handled
+    };
+    tokio::time::timeout(Duration::from_millis(500), go).await.ok().flatten().map(|_| ()).context("could not press Escape on the browser's screen")
 }
 
 /// Xvfb on a display it picks itself (`-displayfd`), so concurrent launches never collide.

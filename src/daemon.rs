@@ -116,6 +116,7 @@ pub async fn serve() -> Result<()> {
         .route("/check", post(check))
         .route("/handoff", post(handoff))
         .route("/wait", post(wait))
+        .route("/dismiss", post(dismiss))
         .with_state(app.clone());
     let live = Router::new()
         .route("/live/{token}", get(live_page))
@@ -609,6 +610,29 @@ async fn bring_front(cdp: &Arc<crate::cdp::Cdp>, family: &[String], display: u32
         }
     }
     Ok(())
+}
+
+/// `bx dismiss`: brings the agent's tab (or its sign-in popup) to the front and presses Escape
+/// there, closing a dialog of Chrome's own that page commands can't reach (the passkey prompt).
+/// The page then gets the same answer as from its Cancel button.
+async fn dismiss(State(app): State<App>, Json(r): Json<Req>) -> Response {
+    let res = with_running(&app, &r.profile, async |live| {
+        // The relay's rule: the screen and the keyboard are the user's while they watch.
+        if live.browser.relay.watched.load(Ordering::SeqCst) > 0 {
+            bail!("Your user is in a live view on this browser (a handoff), so agents' commands wait until they are done; retry in a minute");
+        }
+        let target = r.target.as_deref().context("name your tab: `bx dismiss -s <session>`")?;
+        let pages = live.browser.cdp.pages().await?;
+        if !pages.iter().any(|p| p["targetId"] == target) {
+            bail!("your session's tab is gone; `bx ab -s <session> -- tab new <url>` first");
+        }
+        let family = lineage(&live.browser.cdp, &pages, target).await;
+        bring_front(&live.browser.cdp, &family, live.browser.display).await?;
+        crate::browser::x_escape(live.browser.display).await?;
+        Ok(json!({ "profile": r.profile, "pressed": "Escape" }))
+    })
+    .await;
+    reply(res)
 }
 
 /// The tab showing `url`: an exact match, else the only tab whose URL contains it. Ambiguity is an
