@@ -94,17 +94,21 @@
     sink.focus();
   }, true);
   sink.addEventListener('keyup', () => rfb.focus()); // no paste event (an image, nothing copied)
+  const pasteWhenLive = (view, text) => {
+    const paste = () => setTimeout(() => {
+      if (!live || finished || view !== rfb || document.hidden) return;
+      // noVNC maps left Command to Alt on Mac and can defer Control by 100 ms on Windows.
+      for (const k of [0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec]) view.sendKey(k, null, false);
+      type(text);
+    }, 150);
+    if (live) paste();
+    else view.addEventListener('connect', paste, { once: true });
+  };
   sink.addEventListener('paste', (e) => {
     e.preventDefault();
     const text = e.clipboardData.getData('text/plain');
     rfb.focus();
-    if (!live || !text) return;
-    // Release the ctrl/cmd/shift noVNC sent down, or the text types as shortcuts. On Windows noVNC
-    // holds a ctrl press back 100 ms (in case AltGr follows): wait for it first.
-    setTimeout(() => {
-      for (const k of [0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffeb, 0xffec]) rfb.sendKey(k, null, false);
-      type(text);
-    }, 150);
+    if (text) pasteWhenLive(rfb, text);
   });
   document.getElementById('typer').addEventListener('submit', (e) => {
     e.preventDefault();
