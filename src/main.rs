@@ -427,11 +427,26 @@ pub async fn call(method: &str, path: &str, body: Value) -> Result<Value> {
     s.write_all(req.as_bytes()).await?;
     let mut raw = vec![];
     s.read_to_end(&mut raw).await?;
-    let text = String::from_utf8_lossy(&raw);
+    parse_reply(path, &String::from_utf8_lossy(&raw))
+}
+
+fn parse_reply(_path: &str, text: &str) -> Result<Value> {
     let (_, body) = text.split_once("\r\n\r\n").context("bad response")?;
     let v: Value = serde_json::from_str(body).with_context(|| format!("bad response body: {body}"))?;
     if let Some(e) = v.get("error") {
         bail!("{}", e.as_str().unwrap_or_default());
     }
     Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_dismiss_route_identifies_the_old_service() {
+        let reply = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n";
+        let error = parse_reply("/dismiss", reply).unwrap_err().to_string();
+        assert!(error.contains("/dismiss") && error.contains("restart browserd"), "{error}");
+    }
 }
