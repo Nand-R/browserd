@@ -27,6 +27,7 @@ bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps runni
 - Never launch your own Chrome, Playwright or Puppeteer browser for this; that is what gets caught.
 - Each of your tabs opens in a window of its own, so it renders even while other windows cover it. For pixels use `bx shot -s <name> /tmp/<name>-1.png` (a new file each time, owner-only). Never run `tab keep live`: it makes your tab claim focus and breaks your user's handoffs.
 - `console`, `errors` and `eval` after `frame` don't work here (bx hides them from bot checks). Read an iframe with `eval` from the page (`document.querySelector('iframe').contentDocument…`, same-origin only) or `snapshot`; clicks and fills in iframes by ref work.
+- For a sign-in popup, use `tab list --json` to find the new window your click opened. Switch with `tab <tabId>` and run `snapshot -i` before clicking. Switch back to the original tab when the popup closes.
 - `tab_gone` (the browser restarted): `bx ab -s <name> -- tab new <url>` binds a new tab; `open` keeps failing. Use `tab new` only after `tab_gone`.
 
 ## Repeat tasks: recipes

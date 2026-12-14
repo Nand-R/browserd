@@ -51,6 +51,10 @@ ln -sfn ~/browserd/skill/browser ~/.claude/skills/browser
 ln -sf ~/browserd/ops/update-chrome.{service,timer} ~/.config/systemd/user/
 systemctl --user enable --now update-chrome.timer  # weekly; benches the new Chrome, then swaps the symlink (no restart)
 ```
+For later updates from a checkout, run `ops/install-local.sh` after testing. It needs `jq`. It skips installation during a handoff or while any browser has been active in the last 10 minutes. Otherwise it installs the build, restarts the user service and verifies the running executable. Restarting closes idle windows.
+
+`bx list` shows the client and service versions. The service handles `bx dismiss` and serves the live page with its paste handler. Replacing the binary alone leaves both on the old code.
+
 Needs: `Xvfb`, `x11vnc`, `novnc` (apt), Google Chrome unpacked in `~/.local/opt/chrome-versions/<ver>`, with `~/.local/opt/google-chrome` a symlink to the current one (or `BX_CHROME`). Browsers pick up a new Chrome when they next launch.
 
 Settings: env on the service, in a drop-in like `~/.config/systemd/user/browserd.service.d/*.conf`: `BX_TZ` (Europe/Amsterdam), `BX_MAX` (4 browsers), `BX_IDLE_MIN` (30), `BX_HANDOFF_MIN` (30), `BX_LIVE_PORT` (7651), `BX_LIVE_HTTPS_PORT` (8446), `BX_LIVE_URL`, `BX_LIVE_USER`, `BX_CHROME`, `BX_GPU` (`0` forces software WebGL).

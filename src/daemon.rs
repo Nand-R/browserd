@@ -422,7 +422,8 @@ async fn list(State(app): State<App>) -> Response {
     let mut profiles: Vec<String> =
         std::fs::read_dir(data_dir().join("profiles")).into_iter().flatten().flatten().map(|d| d.file_name().to_string_lossy().into()).collect();
     profiles.sort();
-    reply(Ok(json!({ "running": running, "profiles": profiles, "chrome": chrome_info() })))
+    let versions = json!({ "service": env!("CARGO_PKG_VERSION") });
+    reply(Ok(json!({ "running": running, "profiles": profiles, "chrome": chrome_info(), "versions": versions })))
 }
 
 /// The Chrome build new launches use, when the updater last moved to it (a stale date means the
@@ -578,16 +579,7 @@ async fn lineage(cdp: &crate::cdp::Cdp, pages: &[Value], root: &str) -> Vec<Stri
     family.into_iter().map(|(t, _)| t).collect()
 }
 
-const IN_FRONT: &str = "document.visibilityState === 'visible' && document.hasFocus()";
-
-/// Leaves the screen alone if one of `family` is already in front (an agent's sign-in popup must
-/// stay above its opener); otherwise raises the tab, then its popups above it, and then a Chrome
-/// dialog of theirs that had the keyboard (a file picker the agent opened).
-async fn bring_front(cdp: &Arc<crate::cdp::Cdp>, family: &[String], display: u32) -> Result<()> {
-    let fronts = futures_util::future::join_all(family.iter().map(|t| cdp.eval(t, IN_FRONT, Duration::from_millis(300)))).await;
-    if fronts.iter().any(|r| r.as_ref().is_ok_and(|v| *v == true)) {
-        return Ok(());
-    }
+async fn bring_front(cdp: &crate::cdp::Cdp, family: &[String], display: u32) -> Result<()> {
     let before = crate::browser::x_focus(display).await;
     for t in family {
         cdp.call("Target.activateTarget", json!({ "targetId": t }), None).await?;
@@ -808,6 +800,9 @@ async fn live_ws(State(app): State<App>, headers: HeaderMap, Path(token): Path<S
             crate::browser::x_raise(display, owner).await;
             if top != owner {
                 crate::browser::x_raise(display, top).await;
+            } else if let Some(dialog) = crate::browser::x_dialog_of(display, owner).await {
+                // GTK can show a file picker while X still reports its owner as focused.
+                crate::browser::x_raise(display, dialog).await;
             }
         }
         pump(socket, vnc, deadline, watched).await;
