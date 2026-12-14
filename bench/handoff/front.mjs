@@ -7,6 +7,7 @@
 //   node front.mjs <port> pick <text>     that tab becomes one big file input (he clicks it)
 //   node front.mjs <port> openpick <text> the same, and the page opens the picker itself (as an agent's click)
 //   node front.mjs <port> picked <text>   prints the name of the file he picked there
+//   node front.mjs <port> cmdv           paste in the live viewer with left Command held
 //   node front.mjs <port> field <text>    that tab becomes one focused text field
 //   node front.mjs <port> value <text>    prints what was typed into it
 //   node front.mjs <port> eval <text> <js> prints <js> evaluated in that tab
@@ -41,6 +42,19 @@ if (cmd === "openpick") {
 }
 if (cmd === "picked") {
   console.log(await evalIn(pages.find(p => p.url.includes(arg)), "f.files[0]?.name ?? 'none'"));
+  process.exit(0);
+}
+if (cmd === "cmdv") {
+  // Linux Chrome needs an explicit paste command to emulate Cmd+V.
+  const view = pages.find(p => p.url.includes("/live/"));
+  await evalIn(view, "Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })");
+  const meta = { key: "Meta", code: "MetaLeft", location: 1, windowsVirtualKeyCode: 91 };
+  await send(view, "Input.dispatchKeyEvent", { type: "rawKeyDown", ...meta, modifiers: 4 });
+  await send(view, "Input.dispatchKeyEvent", { type: "rawKeyDown", key: "v", code: "KeyV", windowsVirtualKeyCode: 86, modifiers: 4, commands: ["paste"] });
+  const holdCommandMs = 450;
+  await new Promise(r => setTimeout(r, holdCommandMs));
+  await send(view, "Input.dispatchKeyEvent", { type: "keyUp", ...meta, modifiers: 0 });
+  await evalIn(view, "delete navigator.platform");
   process.exit(0);
 }
 if (cmd === "field") {

@@ -67,11 +67,31 @@ V="$BX ab -p viewer -s web-v0000001 --"; gate() { $BX ab -p $P -s web-b0000001 -
 must $V open "http://127.0.0.1:$LIVE/live/$TOKEN"; sleep 3; shown=$(gate)
 # ctrl+V on the screen types his clipboard into his page, any script.
 F=$(front); node $H/front.mjs "$PORT" field "$F"
+pause_view() {
+  must $V eval "Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); delete document.hidden"
+  sleep 0.5
+}
 # He copies with ctrl+C from the page's text box (agent-browser's clipboard needs a focused https page).
 paste() { must $V eval "text.value = '$1'; text.select()"; must $V press Control+c
-  must $V eval "text.value = ''; document.querySelector('#screen canvas').focus()"; must $V press Control+v; sleep 1; }
+  must $V eval "text.value = ''; document.querySelector('#screen canvas').focus()"
+  case ${2:-ctrl} in
+    cmd) must node "$H/front.mjs" "$($BX port -p viewer)" cmdv; must $V press z ;;
+    paused)
+      pause_view
+      must $V press Control+v
+      must $V wait --fn "document.getElementById('status').textContent === 'live'" --timeout 8000 ;;
+    ctrl) must $V press Control+v ;;
+  esac
+  sleep 1
+}
 paste 'pasted ok'; paste ' → ü'; got=$(node $H/front.mjs "$PORT" value "$F")
 [ "$got" = 'pasted ok → ü' ] && echo "ok    ctrl+V on the live view pastes his clipboard" || { echo "FAIL  pasted '$got', want 'pasted ok → ü'"; fails=$((fails+1)); }
+node $H/front.mjs "$PORT" field "$F"
+paste 'from Mac' cmd; got=$(node $H/front.mjs "$PORT" value "$F")
+[ "$got" = 'from Macz' ] && echo "ok    Cmd+V pastes with Command held and the next key types normally" || { echo "FAIL  Cmd+V and z gave '$got'"; fails=$((fails+1)); }
+node $H/front.mjs "$PORT" field "$F"
+paste 'wake up' paused; got=$(node $H/front.mjs "$PORT" value "$F")
+[ "$got" = 'wake up' ] && echo "ok    Ctrl+V wakes a paused view and pastes once" || { echo "FAIL  paste after pause gave '$got'"; fails=$((fails+1)); }
 VT=$($V tab list --json | jq -r '.data.tabs[] | select(.url | test("/live/")) | .tabId')
 must $V eval "document.body.insertAdjacentHTML('beforeend', '<a id=away target=_blank href=about:blank>away</a>')"
 must $V click '#away'; sleep 2; hidden=$(gate)
@@ -83,6 +103,25 @@ $BX stop -p viewer >/dev/null 2>&1
 node $H/viewer.mjs "$LIVE" "$TOKEN" & VW=$!; sleep 1; before=$(gate); kill -STOP $VW; sleep 65; after=$(gate); kill -9 $VW 2>/dev/null
 [ "$before$after" = 10 ] && echo "ok    a silent viewer stops holding agents" || { echo "FAIL  silent viewer gate before/after: $before$after (want 10)"; fails=$((fails+1)); }
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
+# Page Escape can leave the popup reporting focus even when X gives another window the keyboard.
+S=web-k0000001; K="$BX ab -p $P -s $S --"
+must $K open https://example.com/pk-opener
+must $K eval "document.body.innerHTML = '<button id=go>sign in</button>'; go.onclick = () => window.open('https://example.org/pk-signin', 'pk', 'popup')"
+must $K click '#go'; sleep 1
+must $K tab "$($K tab list --json | jq -r '.data.tabs[] | select(.url | contains("pk-signin")) | .tabId')"
+must $K eval "document.body.innerHTML = '<button id=pk>passkey</button><button id=pw>password</button><p id=st>idle</p>'
+  pk.onclick = () => { st.textContent = 'pending'; navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32) } }).then(() => st.textContent = 'resolved', e => st.textContent = e.name) }
+  pw.onclick = () => st.textContent += ' password'"
+must $K click '#pk'; sleep 1.5; must $K press Escape
+agent_tab https://example.net/pk-cover
+node $H/front.mjs "$PORT" eval example.net/pk-cover "document.title = 'pk-cover'; window.onkeydown = e => document.title = e.key; 1" >/dev/null
+sleep 0.5; covered=$(python3 "$H/xname.py" "$XDISPLAY")
+passkey_state() { node $H/front.mjs "$PORT" eval example.org/pk-signin st.textContent; }
+before=$(passkey_state); must $BX dismiss -p $P -s $S; sleep 1; after=$(passkey_state)
+must $K click '#pw'; final=$(passkey_state); other=$(node $H/front.mjs "$PORT" eval example.net/pk-cover document.title)
+[[ $covered == *pk-cover* && $other = pk-cover && "$before|$after|$final" = "pending|NotAllowedError|NotAllowedError password" ]] \
+  && echo "ok    bx dismiss cancels a covered popup's passkey dialog and the agent clicks Password" \
+  || { echo "FAIL  popup passkey: front $covered, other tab $other, before/after dismiss/after click: $before|$after|$final"; fails=$((fails+1)); }
 $BX stop -p bare >/dev/null 2>&1
 $BX handoff -p bare >/dev/null 2>&1 && { echo "FAIL  handoff without a tab was accepted"; fails=$((fails+1)); } \
   || { [ "$($BX list | jq '[.running[] | select(.profile == "bare")] | length')" = 0 ] && echo "ok    handoff needs a tab, and starts nothing without one" || { echo "FAIL  bare handoff started a browser"; fails=$((fails+1)); }; }
