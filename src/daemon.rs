@@ -422,7 +422,8 @@ async fn list(State(app): State<App>) -> Response {
     let mut profiles: Vec<String> =
         std::fs::read_dir(data_dir().join("profiles")).into_iter().flatten().flatten().map(|d| d.file_name().to_string_lossy().into()).collect();
     profiles.sort();
-    reply(Ok(json!({ "running": running, "profiles": profiles, "chrome": chrome_info() })))
+    let versions = json!({ "service": env!("CARGO_PKG_VERSION") });
+    reply(Ok(json!({ "running": running, "profiles": profiles, "chrome": chrome_info(), "versions": versions })))
 }
 
 /// The Chrome build new launches use, when the updater last moved to it (a stale date means the

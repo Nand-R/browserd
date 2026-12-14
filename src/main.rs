@@ -240,7 +240,18 @@ async fn run() -> Result<()> {
             call("POST", "/dismiss", json!({ "profile": p.profile, "target": target })).await?
         }
         Cmd::Stop(p) => call("POST", "/stop", json!({ "profile": p.profile })).await?,
-        Cmd::List => call("GET", "/list", json!({})).await?,
+        Cmd::List => {
+            let mut list = call("GET", "/list", json!({})).await?;
+            let versions = &mut list["versions"];
+            versions["client"] = json!(env!("CARGO_PKG_VERSION"));
+            if versions["service"].is_null() {
+                versions["service"] = json!("unknown");
+            }
+            if versions["service"] != versions["client"] {
+                versions["next"] = json!(RESTART);
+            }
+            list
+        }
         Cmd::Bench { names, runs, fresh, list } => {
             let ok = bench::run(names, runs, fresh, list).await?;
             std::process::exit(if ok { 0 } else { 1 });
@@ -430,9 +441,15 @@ pub async fn call(method: &str, path: &str, body: Value) -> Result<Value> {
     parse_reply(path, &String::from_utf8_lossy(&raw))
 }
 
-fn parse_reply(_path: &str, text: &str) -> Result<Value> {
-    let (_, body) = text.split_once("\r\n\r\n").context("bad response")?;
-    let v: Value = serde_json::from_str(body).with_context(|| format!("bad response body: {body}"))?;
+const RESTART: &str = "Check the installed bx and restart the service when safe (`systemctl --user restart browserd` closes all its browsers).";
+
+fn parse_reply(path: &str, text: &str) -> Result<Value> {
+    let (head, body) = text.split_once("\r\n\r\n").context("bad response from browserd")?;
+    let status = head.split_whitespace().nth(1).context("missing HTTP status")?;
+    if status == "404" {
+        bail!("running browserd does not support {path} (HTTP 404). Compare versions with `bx list`. {RESTART}");
+    }
+    let v: Value = serde_json::from_str(body).with_context(|| format!("invalid JSON from browserd for {path} (HTTP {status})"))?;
     if let Some(e) = v.get("error") {
         bail!("{}", e.as_str().unwrap_or_default());
     }
