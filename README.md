@@ -1,6 +1,6 @@
 # browserd (`bx`)
 
-Signed-in browsers for AI coding agents (Claude Code, Codex, T3 Code) on a Linux server. Real Google Chrome, headful on its own virtual display, on persistent profiles that stay signed in and pass bot checks (Cloudflare, Meta, LinkedIn, Google). Agents drive it with [`agent-browser`](https://github.com/vercel-labs/agent-browser) through `bx ab`. They sign in themselves and ask you for logins and 2FA codes in the chat (T3 Code's `request_secret`). When a page needs a human (a CAPTCHA), `bx handoff` gives you a tailnet-only live view (noVNC) and the agent continues when you press Done.
+Signed-in browsers for AI coding agents (Claude Code, Codex, T3 Code) on a Linux server. Real Google Chrome, headful on its own virtual display, on persistent profiles that stay signed in and pass bot checks (Cloudflare, Meta, LinkedIn, Google). Agents drive it with [`agent-browser`](https://github.com/vercel-labs/agent-browser) through `bx ab`. They sign in and fill forms themselves, asking you in the chat for the details, logins and 2FA codes they can't know (T3 Code's `request_secret`). When a page needs a human (a CAPTCHA), `bx handoff` gives you a tailnet-only live view (noVNC) and the agent continues when you press Done.
 
 How agents use it: [skill/browser/SKILL.md](skill/browser/SKILL.md), installed as the `browser` skill for Claude Code and Codex.
 

@@ -81,16 +81,22 @@ properties = { id = { type = "string", pattern = "^[0-9]+$" }, advertiser = { ty
 
 Full examples (Meta and LinkedIn Ad Library): https://github.com/Nand-R/browserd/tree/main/bench/recipes
 
-## Logins, 2FA, passkeys
+## Forms, logins, 2FA
 
-Sign in yourself; your user answers in the chat, not in the browser. In order:
+You do the browser work; your user only supplies what you can't know, and answers in the chat, not in the browser. Before a form or sign-up, look ahead through its steps, ask for everything it needs in one round, then fill and submit it all yourself:
+
+- Details (email, phone, name, address) are not secrets: type them yourself. Ask with your question tool (as in the live view below), one question per value, with the values your user has used before as options, most fitting first (a work email for a business sign-up). Your question tool always lets them type a value of their own, so list only known ones. Known values (details, so you read them; every other secret field, such as a password or `totp`, stays out of your output): the `me` entry (fields like `email`, `email-work`, `phone` in `bx secret list`; `bx secret get me <field>`), usernames saved for sites (`for s in $(bx secret list | jq -r 'to_entries[]|select(.value|index("username")).key'); do bx secret get "$s" username; echo; done | sort -u`), the thread and your memory. Save a value they typed for the first time to `me` under a new field (a field holds one value): write it to a file, `bx secret set me <field> --file <path>`, delete the file.
+- Passwords and codes: the steps below.
+- A link sent by email: ask them to open it wherever they read mail (question tool, `Done` and `Can't do it`), then `snapshot`; most pages move on by themselves. If it must open in this browser, `request_secret` one field `link`, then `open` it.
+
+Logins, in order:
 
 1. Saved login: `bx secret list` shows names and fields, no values. If the site is there, fill in one command: `v=$(bx secret get <site> password) && bx ab -s <name> -- fill @e5 -- "$v"`. The `&&` skips the fill if the lookup fails (an empty fill clears the field), `--` keeps a value that starts with `-` from being read as an option, and the value never lands in your output.
-2. No saved login: in T3, call `request_secret` with `delivery: "file"` and two fields, `username` (`secret: false`) and `password`, and a `reason` naming the site and account. Store each with `bx secret set <site> <field> --file <path>`, delete the files, then fill as in step 1. Ask only when a page needs a login.
+2. No saved login, or a new account: in T3, call `request_secret` with `delivery: "file"` and two fields, `username` (`secret: false`) and `password`, and a `reason` naming the site and account. Store each with `bx secret set <site> <field> --file <path>`, delete the files, then fill as in step 1. Ask only when a page needs a login.
 3. Passkey offered: skip it (a phone's passkey needs Bluetooth range of this server). Click "Try another way", "Use your password" or "Other options" and pick a password or code. A page stuck on "Face, fingerprint, PIN or security key" or "Use your security key" has Chrome's own passkey dialog over it, which `press Escape` and snapshots can't reach: `bx dismiss -s <name>` cancels it, then `snapshot -i` for the other ways.
-4. 2FA code: if the site has a `totp` field, `v=$(bx totp <site>) && bx ab -s <name> -- fill @e7 -- "$v"`. Otherwise call `request_secret` with one field, `code` (`delivery: "file"`), and a `reason` naming the site and where the code arrives (app, SMS, email). Fill it at once (codes expire), then delete the file. The first time for a site, add that its setup key would let agents make the codes (below); don't ask for the key itself.
+4. A code (2FA, or a phone or email check): if the site has a `totp` field, `v=$(bx totp <site>) && bx ab -s <name> -- fill @e7 -- "$v"`. Otherwise call `request_secret` with one field, `code` (`delivery: "file"`), and a `reason` naming the site and where the code arrives (app, SMS, email). Fill it at once (codes expire), then delete the file. The first time for a site, add that its setup key would let agents make the codes (below); don't ask for the key itself.
 5. "Approve on your phone": in T3, ask with your question tool (as in the live view below): which site and device, options `Done` and `Can't do it`; then `snapshot`. Outside T3, tell your user in the chat, then `snapshot` every few seconds until the page moves on.
-6. Anything else: a CAPTCHA or bot check, a page you can't work out, or no `request_secret` (outside T3): use the live view below.
+6. Only a human can do it in the browser (a CAPTCHA or bot check, a page you can't work out, or no `request_secret` outside T3): use the live view below.
 
 ### 2FA setup key (when your user offers one)
 
