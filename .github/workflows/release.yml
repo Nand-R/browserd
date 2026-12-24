@@ -5,7 +5,7 @@
 name: release
 on:
   push:
-    branches: [main]
+    branches: [main, ci/release-cache] # TEMP
     tags: ["v*"]
     # Not evaluated for tags; on main it skips docs-only pushes, which can't change the build.
     paths: ["src/**", "assets/**", "Cargo.toml", "Cargo.lock", ".github/workflows/release.yml"]
@@ -30,7 +30,7 @@ jobs:
       # write what a release builds from.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/release-cache' }} # TEMP
       # Debug tests: the crate compiles in ~2s instead of a second ~20s release build.
       - run: cargo test --locked
       - run: cargo build --release --locked
