@@ -16,6 +16,8 @@ jobs:
         run: test "v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" = "$GITHUB_REF_NAME"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo test --release && cargo build --release
+        env:
+          CARGO_PROFILE_RELEASE_INCREMENTAL: "false"
       - name: Package
         run: |
           mkdir -p dist/app
