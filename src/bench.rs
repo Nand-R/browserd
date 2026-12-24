@@ -83,6 +83,9 @@ pub async fn run(names: Vec<String>, runs: u32, fresh_only: bool, list: bool) ->
     let mut all_pass = true;
     println!("{:<22} {:<8} runs (state, seconds)", "case", "result");
     for (name, case) in &cases {
+        // A known failure sits out the 45 s poll on every run and can't fail the bench: once is
+        // enough to see whether it still fails, unless it was named (someone is working on it).
+        let runs = if case.known_failure.is_some() && !names.contains(name) { 1 } else { runs };
         let mut cells = vec![];
         let mut passed = 0;
         for _ in 0..runs {
