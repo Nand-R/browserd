@@ -22,6 +22,7 @@ bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps runni
 ```
 
 - Write your session name literally into every command: shell variables don't survive between tool calls. Never reuse another agent's name.
+- Never `sleep` between commands. `open`, and a `click` that loads a new page, return once that page has loaded: `snapshot` right away. For content that shows up later (search results, a dialog, a button that enables), wait for that content: `wait --text "Results"`, `wait <css>` or `wait --fn "<js>"` return the moment it shows (add `--timeout 5000` for less than the default 25 s). Chain a step and its check in one call: `bx ab -s <name> -- click @e3 && bx ab -s <name> -- wait --text "Saved"`.
 - Everything after `--` is agent-browser; `agent-browser skills get core` documents it, but `-p`/`-s` replace its `--session`, `--restore` and `--cdp` (the profile already keeps sign-ins), so `bx ab` refuses those. `bx ab` starts the browser if needed and always attaches to the right port, so never run `agent-browser` without it.
 - Profile `default` is your user's identity, shared by all agents, and keeps their sign-ins. Use another profile only for a second account on the same site, and then pass the same `-p <name>` to every bx command (`ab`, `check`, `handoff`, `wait`).
 - Never launch your own Chrome, Playwright or Puppeteer browser for this; that is what gets caught.
