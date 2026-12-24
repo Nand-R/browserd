@@ -3,7 +3,7 @@
 name: release
 on:
   push:
-    tags: ["v*"]
+    branches: [ci/baseline-timing] # TEMP baseline timing
 permissions:
   contents: write
 jobs:
@@ -13,6 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Version matches the tag
+        if: false
         run: test "v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" = "$GITHUB_REF_NAME"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo test --release && cargo build --release
@@ -22,6 +23,7 @@ jobs:
           cp target/release/bx dist/
           cp -r skill ops sites README.md LICENSE dist/app/
           tar -czf browserd-x86_64-linux.tar.gz -C dist .
-      - run: gh release create "$GITHUB_REF_NAME" browserd-x86_64-linux.tar.gz install.sh --generate-notes
+      - if: false
+        run: gh release create "$GITHUB_REF_NAME" browserd-x86_64-linux.tar.gz install.sh --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
