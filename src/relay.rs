@@ -102,13 +102,13 @@ async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16, watched: Ar
                 }
                 continue;
             }
-            if watched.load(Ordering::SeqCst) > 0 {
-                if let Some(no) = refused(&m) {
-                    if to_agent.lock().await.send(no).await.is_err() {
-                        break;
-                    }
-                    continue;
+            if watched.load(Ordering::SeqCst) > 0
+                && let Some(no) = refused(&m)
+            {
+                if to_agent.lock().await.send(no).await.is_err() {
+                    break;
                 }
+                continue;
             }
             if to_chrome.send(own_window(m)).await.is_err() {
                 break;
