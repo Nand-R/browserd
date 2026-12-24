@@ -24,6 +24,6 @@ jobs:
       # Only main saves: a pull request's copy would only serve its own reruns and evict main's.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true # TEMP: let this PR's reruns time a warm cache
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
