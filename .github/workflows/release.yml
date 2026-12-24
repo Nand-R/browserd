@@ -1,27 +1,46 @@
 # Push a tag like v0.2.0 (matching Cargo.toml's version) to publish a release that install.sh and
-# `bx update` pick up.
+# `bx update` pick up. Pushes to main run the same build without publishing: that proves main still
+# releases, and saves the dependency cache a tag run restores (a tag run can read main's caches,
+# not another tag's), so a release compiles only browserd itself.
 name: release
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+    # Not evaluated for tags; on main it skips docs-only pushes, which can't change the build.
+    paths: ["src/**", "assets/**", "Cargo.toml", "Cargo.lock", ".github/workflows/release.yml"]
 permissions:
   contents: write
 jobs:
   release:
     # The oldest supported runner, so the binary's glibc floor stays low (Ubuntu 22.04, Debian 12).
     runs-on: ubuntu-22.04
+    env:
+      # Tests don't need debug info; dropping it shrinks the cached debug deps and their link time.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Version matches the tag
+        if: startsWith(github.ref, 'refs/tags/')
         run: test "v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" = "$GITHUB_REF_NAME"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo test --release && cargo build --release
+      # Keyed on rustc, Cargo.lock and the env above; only main saves, so PRs and tags can't
+      # write what a release builds from.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Debug tests: the crate compiles in ~2s instead of a second ~20s release build.
+      - run: cargo test --locked
+      - run: cargo build --release --locked
       - name: Package
         run: |
           mkdir -p dist/app
           cp target/release/bx dist/
           cp -r skill ops sites README.md LICENSE dist/app/
           tar -czf browserd-x86_64-linux.tar.gz -C dist .
-      - run: gh release create "$GITHUB_REF_NAME" browserd-x86_64-linux.tar.gz install.sh --generate-notes
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: gh release create "$GITHUB_REF_NAME" browserd-x86_64-linux.tar.gz install.sh --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
