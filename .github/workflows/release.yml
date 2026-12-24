@@ -44,3 +44,4 @@ jobs:
         run: gh release create "$GITHUB_REF_NAME" browserd-x86_64-linux.tar.gz install.sh --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+# TEMP timing run 2
