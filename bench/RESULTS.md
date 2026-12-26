@@ -154,3 +154,19 @@ Ordinary pages (Zillow, Nike, Booking, The Verge, YouTube; 15 s of load and scro
 bx now picks the GPU when a render node is openable and a hardware Vulkan ICD exists (`BX_GPU=0` forces software; `bx list` shows `gpu`). `bx bench --runs 3` fresh: all 3/3 except cf-turnstile 2/3 and cf-background-tab 2/3 in the burst; alternating GPU and software one run at a time, cf-turnstile 5/5 vs 5/5 and cf-background-tab 4/4 vs 4/4, so burst noise, not the GPU. DataDome, 1 run each with GPU: leboncoin pass, tripadvisor/g2/allegro still blocked, so the GPU isn't what DataDome keys on either.
 
 Signed-in, after `systemctl --user restart browserd` (`bx list`: `"gpu": true`): google-signin, linkedin-signin, search-console 3/3; meta-adsmanager 2/3 then 3/3 (the same "session detached" race on its first run as in the 0.2.2 check; not GPU-related). `bench/handoff/run.sh` 0 failures.
+
+## 2026-12-26: no agent-browser version check
+
+Each new `bx ab` session starts its own agent-browser daemon, and agent-browser 0.45 fetched chromereleases.googleblog.com (its outdated-Chrome CVE check) before the session's first command returned. `agent_browser()` now sets `AGENT_BROWSER_NO_VERSION_CHECK=1` (`ops/update-chrome.sh` keeps Chrome current). A new session's first `open https://example.com`, Chrome already running, sandbox `bx serve`, 12 runs each, old and new alternating, median / p90 ms; network conditions apply to the agent-browser process only (`HTTPS_PROXY`):
+
+| | before | after |
+|---|---|---|
+| normal network | 750 / 905 | 388 / 392 |
+| 300 ms RTT | 3390 / 3395 | 391 / 395 |
+| request stalled | 3392 / 3397 | 388 / 393 |
+| no network (closed port) | 390 / 393 | 386 / 392 |
+| 8 busy loops | 616 / 766 | 398 / 419 |
+| 5-step `bx run` recipe (HN), 10 runs | 813 / 1070 | 583 / 587 |
+| same, request stalled | 3584 / 3588 | 581 / 589 |
+
+The check gives up after ~3 s, so a slow or stalled network cost every new session 3 s. Warm commands (`get url`) unchanged, ~9 ms. The proxy saw the request only from the old binary.
