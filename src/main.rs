@@ -358,6 +358,8 @@ const AB_NAMESPACE: &str = "bx";
 pub fn agent_browser() -> std::process::Command {
     let mut c = std::process::Command::new("agent-browser");
     c.env("AGENT_BROWSER_SOCKET_DIR", ab_dir()).env("AGENT_BROWSER_NAMESPACE", AB_NAMESPACE);
+    // bx updates Chrome itself (weekly, benched), so agents can't act on the stale-Chrome warning.
+    c.env("AGENT_BROWSER_NO_VERSION_CHECK", "1");
     // The variable forms of the options `bx ab` refuses.
     for v in ["SESSION", "SESSION_NAME", "RESTORE", "RESTORE_SAVE", "STATE", "CDP", "AUTO_CONNECT", "PROVIDER"].map(|v| format!("AGENT_BROWSER_{v}")) {
         c.env_remove(v);
