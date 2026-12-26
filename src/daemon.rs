@@ -136,7 +136,8 @@ pub async fn serve() -> Result<()> {
     tokio::spawn(reaper(app.clone()));
     tokio::select! {
         r = axum::serve(unix, control) => r?,
-        r = axum::serve(tcp, live) => r?,
+        // Live-view frames are many small writes: Nagle held them back for the viewer's delayed ACK.
+        r = axum::serve(axum::serve::ListenerExt::tap_io(tcp, |s| { let _ = s.set_nodelay(true); }), live) => r?,
         _ = tokio::signal::ctrl_c() => {},
         _ = sigterm() => {},
     }

@@ -154,3 +154,20 @@ Ordinary pages (Zillow, Nike, Booking, The Verge, YouTube; 15 s of load and scro
 bx now picks the GPU when a render node is openable and a hardware Vulkan ICD exists (`BX_GPU=0` forces software; `bx list` shows `gpu`). `bx bench --runs 3` fresh: all 3/3 except cf-turnstile 2/3 and cf-background-tab 2/3 in the burst; alternating GPU and software one run at a time, cf-turnstile 5/5 vs 5/5 and cf-background-tab 4/4 vs 4/4, so burst noise, not the GPU. DataDome, 1 run each with GPU: leboncoin pass, tripadvisor/g2/allegro still blocked, so the GPU isn't what DataDome keys on either.
 
 Signed-in, after `systemctl --user restart browserd` (`bx list`: `"gpu": true`): google-signin, linkedin-signin, search-console 3/3; meta-adsmanager 2/3 then 3/3 (the same "session detached" race on its first run as in the 0.2.2 check; not GPU-related). `bench/handoff/run.sh` 0 failures.
+
+## 2026-12-26: TCP_NODELAY on the live view
+
+The live view's TCP listener left Nagle on, so the small writes of each framebuffer update waited for the viewer's delayed ACK. Now each accepted connection sets `TCP_NODELAY`. Measured with an RFB-over-WebSocket client that behaves like noVNC 1.6's defaults (Tight, quality 6, compression 2, one incremental request per update), on two sandbox services (old and new binary), interleaved runs, 1920×1080, a shared host at load 25–44. Medians:
+
+| case | runs | before | after |
+|---|---|---|---|
+| full-screen CSS animation, local | 22 | 8.4 fps, 1.37 MB/s | 13.2 fps, 2.02 MB/s |
+| 48 px spinner, local | 12 | 18.9 fps | 34.0 fps |
+| keypress → screen update, local | 120 keys | 78 ms (p90 99) | 40 ms (p90 61) |
+| full screen, 50 Mbit / 20 ms RTT | 12 | 9.6 fps | 12.0 fps |
+| spinner, 50 Mbit / 20 ms | 12 | 13.6 fps | 20.1 fps |
+| keypress, 50 Mbit / 20 ms | 60 keys | 101 ms | 60 ms |
+| full screen, 10 Mbit / 20 ms | 5 | 5.0 fps | 5.8 fps (bandwidth-bound) |
+| spinner, 10 Mbit / 20 ms | 5 | 13.2 fps | 20.6 fps |
+
+First frame is unchanged (spinner 251 vs 256 ms, static 225 vs 220 ms). The full-screen spread is wide under the host's load (after: 3.6–23 fps). Links were emulated with a userspace delay and rate-cap proxy. A viewer SIGKILLed mid-stream releases agents' commands within 0.05–0.5 s on both binaries (the closed socket ends the bridge, with no wait for the 60 s silence timeout), and a new viewer connects and streams. The WebSocket↔x11vnc bridge has no buffering to fix: unix sockets have no Nagle, reads go out as one message each, and `send` flushes.
