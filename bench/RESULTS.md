@@ -154,3 +154,22 @@ Ordinary pages (Zillow, Nike, Booking, The Verge, YouTube; 15 s of load and scro
 bx now picks the GPU when a render node is openable and a hardware Vulkan ICD exists (`BX_GPU=0` forces software; `bx list` shows `gpu`). `bx bench --runs 3` fresh: all 3/3 except cf-turnstile 2/3 and cf-background-tab 2/3 in the burst; alternating GPU and software one run at a time, cf-turnstile 5/5 vs 5/5 and cf-background-tab 4/4 vs 4/4, so burst noise, not the GPU. DataDome, 1 run each with GPU: leboncoin pass, tripadvisor/g2/allegro still blocked, so the GPU isn't what DataDome keys on either.
 
 Signed-in, after `systemctl --user restart browserd` (`bx list`: `"gpu": true`): google-signin, linkedin-signin, search-console 3/3; meta-adsmanager 2/3 then 3/3 (the same "session detached" race on its first run as in the 0.2.2 check; not GPU-related). `bench/handoff/run.sh` 0 failures.
+
+## 2026-12-26: the relay turns Nagle off
+
+Chrome answers `Target.attachToTarget` with two messages back to back (the attached event, then the reply). The relay's sockets kept Nagle on, so the second waited for the agent's delayed ACK: ~42 ms per attach. agent-browser attaches to every tab when a session starts (a new `bx ab` session, or the first command after its 10 min idle exit), so a cold command grew ~50 ms per tab. The relay now sets `TCP_NODELAY` on the agent's socket and on its connection to Chrome.
+
+Two sandbox services (origin/main and the fix, same Chrome 158) side by side, runs alternated; ms, median / p90:
+
+| | before | after |
+|---|---|---|
+| `Target.attachToTarget` through the relay (n=30; direct to Chrome 0.2) | 41.9 / 42.9 | 0.2 / 0.3 |
+| cold `bx ab get url`, 3 tabs (n=12) | 658 / 909 | 426 / 678 |
+| cold `bx ab get url`, 20 tabs | 1342 / 1466 | 478 / 753 |
+| cold `bx ab get url`, 50 tabs | 2779 / 4251 | 551 / 1399 |
+| same, 20 tabs, 8 extra busy loops | 1573 / 1887 | 562 / 1405 |
+| full-page `Page.captureScreenshot`, Wikipedia World War II (22 MB message) | 4168 / 4763 | 3865 / 4563 |
+
+The host was shared with other agents (load 6-17), hence the spread; warm commands are unchanged. An agent-browser daemon killed mid-screenshot (`kill -9` by pid) left the relay serving: the next session's command and attaches worked. The daemon's own CDP client (`src/cdp.rs`, straight to Chrome) shows no such stall with Nagle on (attach + evaluate + detach 0.4-1.2 ms, 4 in flight 2.6-6.3 ms), so it stays as is.
+
+Checks: `cargo test` 6/6; `bench/handoff/run.sh` 0 failures; `bx bench --fresh` (3 runs) every case 3/3 except the four DataDome known failures (allegro 1/3, g2 0/3, tripadvisor 0/3; leboncoin 3/3). Signed-in cases not run (the service still has the old relay).
