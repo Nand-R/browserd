@@ -10,8 +10,8 @@ description: Open and use web pages in a real, signed-in Google Chrome on this L
 ## Use it
 
 ```bash
-bx session                                        # once per task: prints e.g. web-1a2b3c4d
-bx ab -s web-1a2b3c4d -- open https://example.com # first command: opens your own tab
+# first call, once per task: prints e.g. "session web-1a2b3c4d" and opens your own tab
+s=$(bx session) && echo "session $s" && bx ab -s "$s" -- open https://example.com
 bx ab -s web-1a2b3c4d -- snapshot -i              # refs like @e3
 bx ab -s web-1a2b3c4d -- click @e3
 bx ab -s web-1a2b3c4d -- fill @e5 "text"
@@ -21,7 +21,7 @@ bx ab -s web-1a2b3c4d -- tab close                # when done
 bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps running
 ```
 
-- Write your session name literally into every command: shell variables don't survive between tool calls. Never reuse another agent's name.
+- In later calls, write the printed name out literally (shell variables don't survive between tool calls), and never call `bx session` again inside them: each call would get a new session and a blank tab. Never reuse another agent's name.
 - Everything after `--` is agent-browser; `agent-browser skills get core` documents it, but `-p`/`-s` replace its `--session`, `--restore` and `--cdp` (the profile already keeps sign-ins), so `bx ab` refuses those. `bx ab` starts the browser if needed and always attaches to the right port, so never run `agent-browser` without it.
 - Profile `default` is your user's identity, shared by all agents, and keeps their sign-ins. Use another profile only for a second account on the same site, and then pass the same `-p <name>` to every bx command (`ab`, `check`, `handoff`, `wait`).
 - Never launch your own Chrome, Playwright or Puppeteer browser for this; that is what gets caught.
