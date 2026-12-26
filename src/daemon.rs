@@ -581,6 +581,19 @@ async fn lineage(cdp: &crate::cdp::Cdp, pages: &[Value], root: &str) -> Vec<Stri
 
 async fn bring_front(cdp: &crate::cdp::Cdp, family: &[String], display: u32) -> Result<()> {
     let before = crate::browser::x_focus(display).await;
+    // Already in front: the keyboard is in a window whose title is that of the last of `family`
+    // and of no other tab. Activating changes nothing on X then, so the wait below can't end early.
+    // (Not the page's own focus: a covered popup can report it.)
+    let in_front = match (before, family.last()) {
+        (Some((top, owner)), Some(t)) if top == owner => match (crate::browser::x_name(display, top).await, cdp.pages().await) {
+            (Some(name), Ok(pages)) => {
+                let shows = |p: &&Value| p["title"].as_str().is_some_and(|s| !s.is_empty() && (name == s || name.starts_with(&format!("{s} - "))));
+                matches!(pages.iter().filter(shows).collect::<Vec<_>>()[..], [p] if p["targetId"] == t.as_str())
+            }
+            _ => false,
+        },
+        _ => false,
+    };
     for t in family {
         cdp.call("Target.activateTarget", json!({ "targetId": t }), None).await?;
     }
@@ -598,6 +611,7 @@ async fn bring_front(cdp: &crate::cdp::Cdp, family: &[String], display: u32) -> 
                 }
                 break;
             }
+            _ if in_front => break,
             _ => tokio::time::sleep(Duration::from_millis(30)).await,
         }
     }

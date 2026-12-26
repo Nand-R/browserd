@@ -260,6 +260,24 @@ pub async fn x_focus(display: u32) -> Option<(u32, u32)> {
     tokio::time::timeout(Duration::from_millis(300), ask).await.ok().flatten()
 }
 
+/// The title Chrome gave top-level `window` (`_NET_WM_NAME`, UTF-8; it sets no `WM_NAME`).
+pub async fn x_name(display: u32, window: u32) -> Option<String> {
+    let ask = async {
+        let mut x = X::open(display).await?;
+        let mut atom = async |name: &[u8]| {
+            // InternAtom: the name's length, then the name padded to 4 bytes.
+            let mut args = vec![name.len() as u32];
+            args.extend(name.chunks(4).map(|c| u32_at(&[c, &[0; 4][c.len()..]].concat(), 0)));
+            x.ask(16, &args).await.map(|(r, _)| u32_at(&r, 8))
+        };
+        let (prop, utf8) = (atom(b"_NET_WM_NAME").await?, atom(b"UTF8_STRING").await?);
+        let (head, data) = x.ask(20, &[window, prop, utf8, 0, 256]).await?; // GetProperty, up to 1 KiB
+        let len = (u32_at(&head, 16) as usize).min(data.len());
+        Some(String::from_utf8_lossy(&data[..len]).into_owned())
+    };
+    tokio::time::timeout(Duration::from_millis(300), ask).await.ok().flatten()
+}
+
 /// The topmost shown dialog of Chrome's own (file picker) that belongs to top-level window `owner`.
 pub async fn x_dialog_of(display: u32, owner: u32) -> Option<u32> {
     let ask = async {
@@ -463,11 +481,12 @@ pub const DETECT: &str = r#"(() => {
 })()"#;
 
 async fn wait_for(ready: impl Fn() -> bool, what: &str) -> Result<()> {
-    for _ in 0..100 {
+    // x11vnc's socket appears in ~30-45 ms: a fine poll saves most of a 100 ms step per handoff.
+    for _ in 0..1000 {
         if ready() {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     bail!("{what} did not appear in 10 s")
 }

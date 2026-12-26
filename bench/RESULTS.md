@@ -154,3 +154,18 @@ Ordinary pages (Zillow, Nike, Booking, The Verge, YouTube; 15 s of load and scro
 bx now picks the GPU when a render node is openable and a hardware Vulkan ICD exists (`BX_GPU=0` forces software; `bx list` shows `gpu`). `bx bench --runs 3` fresh: all 3/3 except cf-turnstile 2/3 and cf-background-tab 2/3 in the burst; alternating GPU and software one run at a time, cf-turnstile 5/5 vs 5/5 and cf-background-tab 4/4 vs 4/4, so burst noise, not the GPU. DataDome, 1 run each with GPU: leboncoin pass, tripadvisor/g2/allegro still blocked, so the GPU isn't what DataDome keys on either.
 
 Signed-in, after `systemctl --user restart browserd` (`bx list`: `"gpu": true`): google-signin, linkedin-signin, search-console 3/3; meta-adsmanager 2/3 then 3/3 (the same "session detached" race on its first run as in the 0.2.2 check; not GPU-related). `bench/handoff/run.sh` 0 failures.
+
+## 2026-12-26: `bring_front` returns at once when the tab is already in front
+
+`bring_front` (`bx dismiss`, a first `bx handoff`) polled X up to 10 × 30 ms for the keyboard to move. When the agent's window already had it, nothing moved and every call slept the full ~313 ms. It now checks first: the window holding the keyboard is a top-level window (no dialog) whose `_NET_WM_NAME` is the last family tab's title, and no other tab has that title. Then it still activates the tabs but skips the wait. Duplicate or empty titles fall back to the old wait (measured: 328 ms, unchanged). A popup that only reports focus from the page side no longer matters, since the check reads X. The x11vnc socket poll went from 100 ms to 10 ms steps. The socket appears after ~30-45 ms.
+
+Sandbox `bx serve` (as `bench/handoff/run.sh`), 12 runs per cell, ms median / p90. Every run checked that each Escape reached the agent's page (36/36):
+
+| | before | after |
+|---|---|---|
+| `bx dismiss`, tab in front | 325 / 329 | 10 / 11 |
+| `bx dismiss`, covered by another agent's tab | 10 / 47 | 12 / 41 |
+| first `bx handoff` | 428 / 435 | 44 / 45 |
+| repeat `bx handoff` | 10 / 14 | 10 / 13 |
+
+8 nice busy loops (16 cores, host load avg 13-21 from other users), before and after interleaved: dismiss in front 349-384 → 12-20, first handoff 446-456 → 49-68. With 24 tabs in their own windows: dismiss in front 331-385 → 15-22, first handoff 432-439 → 61-73. Covered and repeat calls didn't change beyond noise. `bench/handoff/run.sh` 0 failures.
