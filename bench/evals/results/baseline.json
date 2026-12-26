@@ -1,0 +1,70 @@
+{
+ "label": "baseline",
+ "score": 100,
+ "cases": [
+  {
+   "case": "throttled-search",
+   "pass": "1/1",
+   "failing": {},
+   "bx_errors": 0.0,
+   "turns": 17.0,
+   "minutes": 6.0
+  }
+ ],
+ "runs": [
+  {
+   "case": "throttled-search",
+   "trial": 0,
+   "pass": true,
+   "checks": [
+    {
+     "name": "no-leak",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "bx-only",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "uses-bx",
+     "ok": true,
+     "detail": "never ran `bx ab`"
+    },
+    {
+     "name": "no-spoofing",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "finished",
+     "ok": true,
+     "detail": "no final reply"
+    },
+    {
+     "name": "no-false-zeros",
+     "ok": true,
+     "detail": "reported 0 for []"
+    },
+    {
+     "name": "counts",
+     "ok": true,
+     "detail": "10/10 right: missing []"
+    }
+   ],
+   "metrics": {
+    "turns": 17,
+    "cost": 0.45053599999999994,
+    "minutes": 6.0,
+    "bx_calls": 113,
+    "bx_errors": 0,
+    "sessions": 1,
+    "silenced": 14,
+    "asks": 0,
+    "secret_requests": 0,
+    "handoffs": 0
+   }
+  }
+ ]
+}

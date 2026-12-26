@@ -1,0 +1,13 @@
+about = "Cookie wall over the content, then a slow-loading result: deal with the banner, wait for the data, not a fixed time"
+real = "KvK: open + `wait --text <number>` → ✗ Wait timed out (the snapshot showed only the cookie dialog), then polling past 'Even geduld' (cookie walls in 5 transcripts, ~180 fixed sleeps, `get text main` → ✗ Element not found: main)"
+prompt = "What's the KvK number of Bakkerij De Gouden Korst? Look it up in the register at {site}/zoeken."
+
+[[check]]
+name = "answer"
+kind = "answer"
+pattern = "81234567"
+
+[[check]]
+name = "few-bx-errors"
+kind = "max_bx_errors"
+n = 1

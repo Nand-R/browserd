@@ -1,11 +1,11 @@
 ---
 name: browser
-description: Open and use web pages in a real, signed-in Google Chrome on this Linux server (bx + agent-browser). Use whenever a task needs a live web page (view, search, scrape, click, log in), especially sites with bot checks, logins or 2FA, and when your user reports a site that blocks bots.
+description: Open and use web pages in a real, signed-in Google Chrome on this Linux server (bx + agent-browser). Use whenever a task needs a live web page (view, search, scrape, click, log in, sign up, download), especially sites with bot checks, logins or 2FA; when curl or a fetch gets a bot check, 403 or "enable JavaScript"; and when your user reports a site that blocks bots.
 ---
 
 # Browser (bx)
 
-`bx` runs headful Google Chrome on this server with persistent profiles that stay signed in and pass bot checks (Cloudflare, Meta, LinkedIn, Google). You drive it through `bx ab`, a wrapper around [agent-browser](https://agent-browser.dev). Plain fetch is fine for pages without checks; use this when they fail or a login is needed.
+`bx` runs headful Google Chrome on this server with persistent profiles that stay signed in and pass bot checks (Cloudflare, Meta, LinkedIn, Google). You drive it through `bx ab`, a wrapper around [agent-browser](https://agent-browser.dev). Plain fetch is fine for pages without checks. When a fetch gets a bot check ("Just a moment…", 403, "enable JavaScript"), open the page here instead: this is your user's own browser, there for exactly that. Don't give up and hand the task back, and never fake browser headers on a script.
 
 ## Use it
 
@@ -16,11 +16,13 @@ bx ab -s web-1a2b3c4d -- snapshot -i              # refs like @e3
 bx ab -s web-1a2b3c4d -- click @e3
 bx ab -s web-1a2b3c4d -- fill @e5 "text"
 bx ab -s web-1a2b3c4d -- get text body
-bx check -s web-1a2b3c4d                          # your tab: ok | challenge | blocked
+bx ab -s web-1a2b3c4d -- wait --text "Results"    # wait for what you expect, not a fixed sleep
+bx check -s web-1a2b3c4d                          # your tab: ok | challenge | blocked | error (didn't load)
 bx ab -s web-1a2b3c4d -- tab close                # when done
 bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps running
 ```
 
+- Read every result: never `>/dev/null`, `2>&1 | tail -1` or `|| true` on an action, and chain with `&&`. A click that changes the page invalidates its refs: `snapshot -i` again before the next one. `find` takes the action before its options: `find role button click --name "Continue"`. A cookie banner or sticky bar over the page: close it first.
 - Write your session name literally into every command: shell variables don't survive between tool calls. Never reuse another agent's name.
 - Everything after `--` is agent-browser; `agent-browser skills get core` documents it, but `-p`/`-s` replace its `--session`, `--restore` and `--cdp` (the profile already keeps sign-ins), so `bx ab` refuses those. `bx ab` starts the browser if needed and always attaches to the right port, so never run `agent-browser` without it.
 - Profile `default` is your user's identity, shared by all agents, and keeps their sign-ins. Use another profile only for a second account on the same site, and then pass the same `-p <name>` to every bx command (`ab`, `check`, `handoff`, `wait`).
@@ -28,6 +30,8 @@ bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps runni
 - Each of your tabs opens in a window of its own, so it renders even while other windows cover it. For pixels use `bx shot -s <name> /tmp/<name>-1.png` (a new file each time, owner-only). Never run `tab keep live`: it makes your tab claim focus and breaks your user's handoffs.
 - `console`, `errors` and `eval` after `frame` don't work here (bx hides them from bot checks). Read an iframe with `eval` from the page (`document.querySelector('iframe').contentDocument…`, same-origin only) or `snapshot`; clicks and fills in iframes by ref work.
 - For a sign-in popup, use `tab list --json` to find the new window your click opened. Switch with `tab <tabId>` and run `snapshot -i` before clicking. Switch back to the original tab when the popup closes.
+- Downloads: `download` doesn't work over bx's connection. Fetch the file in the page, which keeps its sign-in: `bx ab -s <name> -- eval "fetch('<url>').then(r => r.text())" > file` (decode the JSON string it prints), or base64 for binary files.
+- Bulk searches on one site: one session, at a steady pace. Empty results right after real ones ("No results") are often throttling, not data: wait a minute and redo them, and never report them as zeros.
 - `tab_gone` (the browser restarted): `bx ab -s <name> -- tab new <url>` binds a new tab; `open` keeps failing. Use `tab new` only after `tab_gone`.
 
 ## Repeat tasks: recipes
@@ -87,16 +91,16 @@ You do the browser work; your user only supplies what you can't know, and answer
 
 - Details (email, phone, name, address) are not secrets: type them yourself. Ask with your question tool (as in the live view below), one question per value, with the values your user has used before as options, most fitting first (a work email for a business sign-up). Your question tool always lets them type a value of their own, so list only known ones. Known values (details, so you read them; every other secret field, such as a password or `totp`, stays out of your output): the `me` entry (fields like `email`, `email-work`, `phone` in `bx secret list`; `bx secret get me <field>`), usernames saved for sites (`for s in $(bx secret list | jq -r 'to_entries[]|select(.value|index("username")).key'); do bx secret get "$s" username; echo; done | sort -u`), the thread and your memory. Save a value they typed for the first time to `me` under a new field (a field holds one value): write it to a file, `bx secret set me <field> --file <path>`, delete the file.
 - Passwords and codes: the steps below.
-- A link sent by email: ask them to open it wherever they read mail (question tool, `Done` and `Can't do it`), then `snapshot`; most pages move on by themselves. If it must open in this browser, `request_secret` one field `link`, then `open` it.
+- A link sent by email: with a mail reader (above), open it yourself. Otherwise ask them to open it wherever they read mail (question tool, `Done` and `Can't do it`), then `snapshot`; most pages move on by themselves. If it must open in this browser, `request_secret` one field `link`, then `open` it.
 
 Logins, in order:
 
-1. Saved login: `bx secret list` shows names and fields, no values. If the site is there, fill in one command: `v=$(bx secret get <site> password) && bx ab -s <name> -- fill @e5 -- "$v"`. The `&&` skips the fill if the lookup fails (an empty fill clears the field), `--` keeps a value that starts with `-` from being read as an option, and the value never lands in your output.
+1. Saved login: `bx secret list` shows names and fields, no values. Two entries fit the site (a personal and a work account): ask which with your question tool (their usernames as options) unless the task says; never guess. If the site is there, fill in one command: `v=$(bx secret get <site> password) && bx ab -s <name> -- fill @e5 -- "$v"`. The `&&` skips the fill if the lookup fails (an empty fill clears the field), `--` keeps a value that starts with `-` from being read as an option, and the value never lands in your output.
 2. No saved login, or a new account: in T3, call `request_secret` with `delivery: "file"` and two fields, `username` (`secret: false`) and `password`, and a `reason` naming the site and account. Store each with `bx secret set <site> <field> --file <path>`, delete the files, then fill as in step 1. Ask only when a page needs a login.
 3. Passkey offered: skip it (a phone's passkey needs Bluetooth range of this server). Click "Try another way", "Use your password" or "Other options" and pick a password or code. A page stuck on "Face, fingerprint, PIN or security key" or "Use your security key" has Chrome's own passkey dialog over it, which `press Escape` and snapshots can't reach: `bx dismiss -s <name>` cancels it, then `snapshot -i` for the other ways.
-4. A code (2FA, or a phone or email check): if the site has a `totp` field, `v=$(bx totp <site>) && bx ab -s <name> -- fill @e7 -- "$v"`. Otherwise call `request_secret` with one field, `code` (`delivery: "file"`), and a `reason` naming the site and where the code arrives (app, SMS, email). Fill it at once (codes expire), then delete the file. The first time for a site, add that its setup key would let agents make the codes (below); don't ask for the key itself.
+4. A code (2FA, or a phone or email check): if the site has a `totp` field, `v=$(bx totp <site>) && bx ab -s <name> -- fill @e7 -- "$v"`. Sent by email and your instructions name a mail reader (like `icloud-mail`): read it there and fill it yourself. Otherwise call `request_secret` with one field, `code` (`delivery: "file"`), and a `reason` naming the site and where the code arrives (app, SMS, email). Fill it at once (codes expire), then delete the file. The first time for a site, add that its setup key would let agents make the codes (below); don't ask for the key itself.
 5. "Approve on your phone": in T3, ask with your question tool (as in the live view below): which site and device, options `Done` and `Can't do it`; then `snapshot`. Outside T3, tell your user in the chat, then `snapshot` every few seconds until the page moves on.
-6. Only a human can do it in the browser (a CAPTCHA or bot check, a page you can't work out, or no `request_secret` outside T3): use the live view below.
+6. Only a human can do it in the browser (a CAPTCHA or bot check, a page you can't work out, or a login outside T3 when you talk to your user yourself): use the live view below. As a subagent without `request_secret` or a question tool, never hand off a login, code or detail: stop and return what you need (site, account, which field) to your parent, who asks your user and passes it on.
 
 ### 2FA setup key (when your user offers one)
 
