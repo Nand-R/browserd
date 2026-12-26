@@ -154,3 +154,23 @@ Ordinary pages (Zillow, Nike, Booking, The Verge, YouTube; 15 s of load and scro
 bx now picks the GPU when a render node is openable and a hardware Vulkan ICD exists (`BX_GPU=0` forces software; `bx list` shows `gpu`). `bx bench --runs 3` fresh: all 3/3 except cf-turnstile 2/3 and cf-background-tab 2/3 in the burst; alternating GPU and software one run at a time, cf-turnstile 5/5 vs 5/5 and cf-background-tab 4/4 vs 4/4, so burst noise, not the GPU. DataDome, 1 run each with GPU: leboncoin pass, tripadvisor/g2/allegro still blocked, so the GPU isn't what DataDome keys on either.
 
 Signed-in, after `systemctl --user restart browserd` (`bx list`: `"gpu": true`): google-signin, linkedin-signin, search-console 3/3; meta-adsmanager 2/3 then 3/3 (the same "session detached" race on its first run as in the 0.2.2 check; not GPU-related). `bench/handoff/run.sh` 0 failures.
+
+## 2026-12-26: `close` frees the session's tab and files
+
+agent-browser 0.45's `close` only detaches: its daemon exits, but the session's tab stays open (rendering at full rate in its own window, since occluded windows aren't backgrounded) and `<session>.lock`/`.target` stay in `ab/namespaces/bx/run/` (1.1k pairs on this host, 820 from `bx bench`), which every new agent-browser daemon reads. Now, after a successful `close`, `bx ab` waits for the session's daemon to exit, has the service close that session's own tab (`/close-tab`: never the last tab, never one a live view or pending handoff shows, never one another session is bound to), then removes only that session's files. `bx bench` removes its sessions' files; `bx serve` at start removes files of sessions with no live daemon untouched for a day (a restart already closed their tabs). Idle detach (`--idle-timeout`) is unchanged: tab and files stay, and the agent comes back to its tab.
+
+Sandbox `bx serve` (own HOME and runtime dir, as `bench/handoff/run.sh`), Chrome 159, GPU on, before/after runs alternated (the host was shared with other agents' work), 5 runs each, medians:
+
+| | before | after |
+|---|---|---|
+| Chrome CPU, 10 agents on news pages, open (20 s) | 190% | 189% |
+| same, after all 10 ran `close` at once | 182% (tabs stay) | **3%** (tabs gone) |
+| next start after 40 sessions ran `close` | 4.9 s | **0.57 s** |
+| session files after `bx bench --fresh` (3 runs) | 102 (51 sessions) | **0** |
+| cold open, 0 files / 20k stale files / after restart | 0.78 / 1.23-1.57 / 0.98 s (sweep absent) | 0.62 / 0.65 / 0.67 s (swept to 0) |
+
+Cold opens at 20k files grew with the tabs earlier `close`d sessions left behind (the old binary's 0-file runs left 10); the files alone cost ~0.2 s here (0.98 vs 0.78 s after a restart reset the tabs).
+
+Bad conditions, all pass: 10 sessions closing at once (all tabs and files gone, Chrome up); `close` while another session on the profile is mid-command (that `wait 6000` + `get url` succeeds on its own tab); `close` run twice (second exits 0, touches nothing); a session switched onto another session's tab with `tab <id>` (that tab stays); a pending handoff on the tab (tab and files kept until the handoff ends, then the next `close` frees them); the last tab (a blank one replaces it); the user's own tab stays. Pages' popups and agent-browser's extra blank tabs from concurrent first commands are not the session's tab and stay, as before.
+
+`bx bench --fresh` 3 runs: all 3/3 but the known DataDome failures (allegro, g2, tripadvisor 0/3; leboncoin 2/3). `bench/handoff/run.sh` 0 failures. Not done: closing agent tabs before the reaper or `bx stop` closes the browser (`close_restored_tabs` already handles them at the next start).

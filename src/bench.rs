@@ -177,6 +177,11 @@ async fn as_agent(agent_ws: &str, case: &Case, probe: &str) -> Result<String> {
     .await;
     let _ = ab(&["tab", "close"]).await;
     let _ = ab(&["close"]).await;
+    // `close` leaves the session's files, which every later agent-browser daemon reads.
+    let dir = crate::sessions::run_dir();
+    if crate::sessions::daemon_gone(&dir, &session, Duration::from_secs(3)).await {
+        crate::sessions::forget(&dir, &session);
+    }
     r
 }
 

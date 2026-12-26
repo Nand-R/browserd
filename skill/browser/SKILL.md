@@ -18,7 +18,7 @@ bx ab -s web-1a2b3c4d -- fill @e5 "text"
 bx ab -s web-1a2b3c4d -- get text body
 bx check -s web-1a2b3c4d                          # your tab: ok | challenge | blocked
 bx ab -s web-1a2b3c4d -- tab close                # when done
-bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps running
+bx ab -s web-1a2b3c4d -- close                    # ends your session: your tab closes, Chrome keeps running
 ```
 
 - Write your session name literally into every command: shell variables don't survive between tool calls. Never reuse another agent's name.
