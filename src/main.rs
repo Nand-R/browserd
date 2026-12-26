@@ -191,7 +191,20 @@ async fn run() -> Result<()> {
         Cmd::Ab { p, session, args } => {
             use std::io::Write;
             refuse_owned(&args)?;
-            let out = run_ab(&[ab_base(&p.profile, &session).await?, args].concat()).await.context("agent-browser did not run")?;
+            let started = now_ms();
+            let out = run_ab(&[ab_base(&p.profile, &session).await?, args.clone()].concat()).await.context("agent-browser did not run")?;
+            if let Some(json) = open_load_timeout(&args, &out)
+                && let Some(page) = still_loading(&p.profile, &session, started).await
+            {
+                if json {
+                    // agent-browser's key order (json! sorts keys); its `lifecycle` is left out.
+                    println!(r#"{{"success":true,"data":{},"error":null}}"#, json!({ "targetId": page.target, "title": page.title, "url": page.url }));
+                } else {
+                    println!("✓ {}\n  {}", page.title, page.url);
+                }
+                eprintln!("{STILL_LOADING}");
+                return Ok(());
+            }
             std::io::stdout().write_all(&out.stdout)?;
             std::io::stderr().write_all(&out.stderr)?;
             std::process::exit(out.status.code().unwrap_or(1));
@@ -383,6 +396,71 @@ pub async fn run_ab(args: &[String]) -> std::io::Result<std::process::Output> {
     }
 }
 
+pub const STILL_LOADING: &str =
+    "bx: the page is usable (past DOMContentLoaded) but its `load` event hadn't fired when agent-browser stopped waiting; snapshot it instead of opening again.";
+
+pub fn now_ms() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+/// Whether an `open` (or `goto`/`navigate`) failed only because `load` didn't fire within
+/// agent-browser's wait (it has no `--wait-until` on `open`): `Some(json)` with the output's mode.
+/// The command is the first argument that isn't an option; when an option's value comes first,
+/// this says no and the failure stays as it was. `wait --load load` timing out is the agent's own
+/// request, so it stays a failure too.
+pub fn open_load_timeout(args: &[String], out: &std::process::Output) -> Option<bool> {
+    if out.status.success() || !is_open(args) {
+        return None;
+    }
+    // The output says the mode (`--json` anywhere, or AGENT_BROWSER_JSON): JSON on stdout, else a
+    // `✗ <error>` line on stderr.
+    match serde_json::from_slice::<Value>(&out.stdout) {
+        Ok(v) => (v["success"] == false && v["error"].as_str().is_some_and(is_load_timeout)).then_some(true),
+        Err(_) => String::from_utf8_lossy(&out.stderr).lines().any(|l| l.strip_prefix("✗ ").is_some_and(is_load_timeout)).then_some(false),
+    }
+}
+
+fn is_open(args: &[String]) -> bool {
+    args.iter().find(|a| !a.starts_with('-')).is_some_and(|c| ["open", "goto", "navigate"].contains(&c.as_str()))
+}
+
+/// Exactly agent-browser 0.45's "Timed out after 25000ms waiting for load state 'load'" (any ms).
+pub fn is_load_timeout(msg: &str) -> bool {
+    msg.trim()
+        .strip_prefix("Timed out after ")
+        .and_then(|r| r.strip_suffix("ms waiting for load state 'load'"))
+        .is_some_and(|ms| !ms.is_empty() && ms.chars().all(|c| c.is_ascii_digit()))
+}
+
+pub struct Page {
+    pub target: String,
+    pub url: String,
+    pub title: String,
+}
+
+/// The session's tab, when it holds a document whose navigation began after `started` (so the one
+/// this `open` asked for, wherever redirects took it) and has been parsed (`interactive` or
+/// `complete`): usable for snapshots and clicks while images and ads still load. Anything else,
+/// including Chrome's error page and any failure to look, is `None`. Read with `Runtime.evaluate`
+/// on Chrome's own endpoint, never `Runtime.enable`.
+pub async fn still_loading(profile: &str, session: &str, started: f64) -> Option<Page> {
+    let look = async {
+        let target = session_tab(profile, session).await?;
+        let list = call("GET", "/list", json!({})).await?;
+        let ws = list["running"].as_array().and_then(|r| r.iter().find(|p| p["profile"] == profile)).and_then(|p| p["ws"].as_str()).context("not running")?.to_string();
+        let expr = "({ url: location.href, title: document.title, state: document.readyState, origin: performance.timeOrigin })";
+        let v = cdp::Cdp::connect(&ws).await?.eval(&target, expr, std::time::Duration::from_secs(5)).await?;
+        anyhow::Ok((target, v))
+    };
+    let (target, v) = look.await.ok()?;
+    let url = v["url"].as_str()?;
+    // 1 s of slack: performance.timeOrigin and the system clock may differ by a little.
+    let fresh = v["origin"].as_f64().is_some_and(|o| o >= started - 1000.0);
+    let parsed = matches!(v["state"].as_str(), Some("interactive" | "complete"));
+    let page = !url.starts_with("chrome-error:") && !url.starts_with("about:");
+    (fresh && parsed && page).then(|| Page { target, url: url.into(), title: v["title"].as_str().unwrap_or_default().into() })
+}
+
 /// agent-browser's session names are global and pin a tab: scope them by profile, so one name
 /// used with two profiles gets a tab in each instead of `tab_gone`. The length prefix keeps every
 /// (profile, session) pair distinct, since both may contain `-`.
@@ -459,6 +537,40 @@ fn parse_reply(path: &str, text: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn output(code: i32, stdout: &str, stderr: &str) -> std::process::Output {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::Output { status: std::process::ExitStatus::from_raw(code << 8), stdout: stdout.into(), stderr: stderr.into() }
+    }
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn only_an_opens_load_timeout_counts() {
+        assert!(is_load_timeout("Timed out after 25000ms waiting for load state 'load'"));
+        assert!(is_load_timeout("Timed out after 8000ms waiting for load state 'load'\n"));
+        assert!(!is_load_timeout("Timed out after ms waiting for load state 'load'"));
+        assert!(!is_load_timeout("Timed out after 25000ms waiting for load state 'networkidle'"));
+        assert!(!is_load_timeout("Navigation failed: net::ERR_CONNECTION_REFUSED"));
+        assert!(!is_load_timeout("x Timed out after 25000ms waiting for load state 'load'"));
+
+        let text = output(1, "", "✗ Timed out after 25000ms waiting for load state 'load'\n");
+        let json = output(1, r#"{"success":false,"data":null,"error":"Timed out after 25000ms waiting for load state 'load'"}"#, "");
+        let url = "https://www.theverge.com";
+        assert_eq!(open_load_timeout(&args(&["open", url]), &text), Some(false));
+        assert_eq!(open_load_timeout(&args(&["goto", url]), &text), Some(false));
+        assert_eq!(open_load_timeout(&args(&["--json", "navigate", url]), &json), Some(true));
+        assert_eq!(open_load_timeout(&args(&["open", url, "--json"]), &json), Some(true));
+        // The agent's own load wait, another failure, success, or a command hidden behind an
+        // option's value: left as agent-browser gave it.
+        assert_eq!(open_load_timeout(&args(&["wait", "--load", "load"]), &text), None);
+        assert_eq!(open_load_timeout(&args(&["open", url]), &output(1, "", "✗ Navigation failed: net::ERR_CONNECTION_REFUSED\n")), None);
+        assert_eq!(open_load_timeout(&args(&["open", url]), &output(0, "", "✗ Timed out after 25000ms waiting for load state 'load'\n")), None);
+        assert_eq!(open_load_timeout(&args(&["--headers", "{}", "open", url]), &text), None);
+        assert_eq!(open_load_timeout(&args(&["open", url]), &output(1, r#"{"success":true}"#, "")), None);
+    }
 
     #[test]
     fn missing_dismiss_route_identifies_the_old_service() {
