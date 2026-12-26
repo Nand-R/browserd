@@ -28,6 +28,7 @@ Measured here, not assumed ([bench/RESULTS.md](bench/RESULTS.md)). What decides 
 | `src/browser.rs` | Launch: Xvfb (`-displayfd`) + Chrome flags + TZ, stable CDP port per profile, x11vnc for handoffs, the challenge detector |
 | `src/daemon.rs` | `bx serve`: control API on a 0600 unix socket, live view on 127.0.0.1:7651, idle reaper (browsers and sessions' tabs), handoffs (30 min TTL) |
 | `src/bench.rs` | `bx bench`: runs `sites/*.toml` through the same launch; signed-in cases run in the service's browser |
+| `src/download.rs` | `bx ab -- download`: agent-browser can't over CDP, so bx points Chrome's downloads at a 0700 dir for the click, saves the agent's file owner-only and moves other tabs' to ~/Downloads |
 | `src/recipe.rs` | `bx run`: replays a saved recipe (an agent's steps for a repeat task) and returns items checked against its JSON Schema; fails at the step the page no longer matches |
 | `src/secrets.rs` | `bx secret`, `bx totp`: 0600 TOML files in `~/.config/browserd/secrets` |
 | `sites/` | One file per site case |

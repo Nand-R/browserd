@@ -5,6 +5,7 @@ mod bench;
 mod browser;
 mod cdp;
 mod daemon;
+mod download;
 mod recipe;
 mod relay;
 mod secrets;
@@ -194,46 +195,51 @@ async fn run() -> Result<()> {
             use std::io::Write;
             refuse_owned(&args)?;
             refuse_empty_ref(&args)?;
-            let base = ab_base(&p.profile, &session).await?;
-            let started = now_ms();
-            let mut out = run_ab(&[base.clone(), args.clone()].concat()).await.context("agent-browser did not run")?;
-            if !out.status.success() && is_tab_gone(&String::from_utf8_lossy(&[out.stdout.as_slice(), &out.stderr].concat())) {
-                // `open` replaces the page anyway, so a new tab loses nothing. Anything else may depend on
-                // that tab's state (a popup it had switched to), so the agent decides, told in bx's words.
-                if let Some((retry, url)) = reopen_in_new_tab(&args) {
-                    eprintln!("bx: your session's tab was gone (closed, or the browser restarted); opened {url} in a new tab");
-                    out = run_ab(&[base, retry].concat()).await.context("agent-browser did not run")?;
+            // agent-browser refuses `download` over --cdp; bx saves the file itself.
+            if let Some(d) = download::parse(&args)? {
+                download::run(&p.profile, &session, d).await?
+            } else {
+                let base = ab_base(&p.profile, &session).await?;
+                let started = now_ms();
+                let mut out = run_ab(&[base.clone(), args.clone()].concat()).await.context("agent-browser did not run")?;
+                if !out.status.success() && is_tab_gone(&String::from_utf8_lossy(&[out.stdout.as_slice(), &out.stderr].concat())) {
+                    // `open` replaces the page anyway, so a new tab loses nothing. Anything else may depend on
+                    // that tab's state (a popup it had switched to), so the agent decides, told in bx's words.
+                    if let Some((retry, url)) = reopen_in_new_tab(&args) {
+                        eprintln!("bx: your session's tab was gone (closed, or the browser restarted); opened {url} in a new tab");
+                        out = run_ab(&[base, retry].concat()).await.context("agent-browser did not run")?;
+                    }
                 }
-            }
-            touch(&p.profile, &session).await; // a long command (a `wait`) ends later than it began
-            if let Some(json) = open_load_timeout(&args, &out)
-                && let Some(page) = still_loading(&p.profile, &session, started).await
-            {
-                if json {
-                    // agent-browser's key order (json! sorts keys); its `lifecycle` is left out.
-                    println!(r#"{{"success":true,"data":{},"error":null}}"#, json!({ "targetId": page.target, "title": page.title, "url": page.url }));
-                } else {
-                    println!("✓ {}\n  {}", page.title, page.url);
+                touch(&p.profile, &session).await; // a long command (a `wait`) ends later than it began
+                if let Some(json) = open_load_timeout(&args, &out)
+                    && let Some(page) = still_loading(&p.profile, &session, started).await
+                {
+                    if json {
+                        // agent-browser's key order (json! sorts keys); its `lifecycle` is left out.
+                        println!(r#"{{"success":true,"data":{},"error":null}}"#, json!({ "targetId": page.target, "title": page.title, "url": page.url }));
+                    } else {
+                        println!("✓ {}\n  {}", page.title, page.url);
+                    }
+                    eprintln!("{STILL_LOADING}");
+                    return Ok(());
                 }
-                eprintln!("{STILL_LOADING}");
-                return Ok(());
-            }
-            let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            let fix = |t: &str| in_bx_terms(t, &p.profile, &session);
-            std::io::stdout().write_all(fix(&stdout).as_bytes())?;
-            std::io::stderr().write_all(fix(&stderr).as_bytes())?;
-            if !out.status.success() {
-                for h in hints(&format!("{stdout}{stderr}")) {
-                    eprintln!("bx: {h}");
+                let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                let fix = |t: &str| in_bx_terms(t, &p.profile, &session);
+                std::io::stdout().write_all(fix(&stdout).as_bytes())?;
+                std::io::stderr().write_all(fix(&stderr).as_bytes())?;
+                if !out.status.success() {
+                    for h in hints(&format!("{stdout}{stderr}")) {
+                        eprintln!("bx: {h}");
+                    }
                 }
+                if out.status.success() && closes(&args) {
+                    end_session(&p.profile, &session).await;
+                }
+                if let Some(hint) = sleep_hint(&p.profile, &session) {
+                    eprintln!("{hint}");
+                }
+                std::process::exit(out.status.code().unwrap_or(1));
             }
-            if out.status.success() && closes(&args) {
-                end_session(&p.profile, &session).await;
-            }
-            if let Some(hint) = sleep_hint(&p.profile, &session) {
-                eprintln!("{hint}");
-            }
-            std::process::exit(out.status.code().unwrap_or(1));
         }
         Cmd::Run { name: None, .. } => recipe::list()?,
         Cmd::Run { name: Some(name), p, session, params, limit } => {

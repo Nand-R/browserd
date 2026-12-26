@@ -29,10 +29,10 @@ bx ab -s web-1a2b3c4d -- close                    # ends your session: your tab 
 - Profile `default` is your user's identity, shared by all agents, and keeps their sign-ins. Use another profile only for a second account on the same site, and then pass the same `-p <name>` to every bx command (`ab`, `check`, `handoff`, `wait`).
 - Never launch your own Chrome, Playwright or Puppeteer browser for this; that is what gets caught.
 - Each of your tabs opens in a window of its own, so it renders even while other windows cover it. For pixels use `bx shot -s <name> /tmp/<name>-1.png` (a new file each time, owner-only). Never run `tab keep live`: it makes your tab claim focus and breaks your user's handoffs.
+- `download <sel> <path>` works: bx clicks it in your tab and saves the file to `<path>` (a new file, owner-only). Don't click download links and look in ~/Downloads.
 - `console`, `errors` and `eval` after `frame` don't work here (bx hides them from bot checks). Read an iframe with `eval` from the page (`document.querySelector('iframe').contentDocument…`, same-origin only) or `snapshot`; clicks and fills in iframes by ref work.
 - For a sign-in popup, use `tab list --json` to find the new window your click opened. Switch with `tab <tabId>` and run `snapshot -i` before clicking. Switch back to the original tab when the popup closes.
 - `open` waits up to 25 s for the page's `load` event. On a slow page, if the page is usable by then, `bx ab` reports success anyway and adds a note on stderr that it is still loading; `snapshot -i` and work on it, don't open it again. `Timed out … waiting for load state 'load'` means the page wasn't usable yet: `snapshot -i` to see how far it got (`wait --load domcontentloaded` waits for more) before you retry.
-- Downloads: `download` doesn't work over bx's connection. Fetch the file in the page, which keeps its sign-in: `bx ab -s <name> -- eval "fetch('<url>').then(r => r.text())" > file` (decode the JSON string it prints), or base64 for binary files.
 - Bulk searches on one site: one session, at a steady pace. Empty results right after real ones ("No results") are often throttling, not data: wait a minute and redo them, and never report them as zeros.
 - `tab_gone` (your tab was closed or the browser restarted): `open` binds a new tab by itself; after any other command, `bx ab -s <name> -- tab new <url>`.
 
