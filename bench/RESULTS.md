@@ -154,3 +154,21 @@ Ordinary pages (Zillow, Nike, Booking, The Verge, YouTube; 15 s of load and scro
 bx now picks the GPU when a render node is openable and a hardware Vulkan ICD exists (`BX_GPU=0` forces software; `bx list` shows `gpu`). `bx bench --runs 3` fresh: all 3/3 except cf-turnstile 2/3 and cf-background-tab 2/3 in the burst; alternating GPU and software one run at a time, cf-turnstile 5/5 vs 5/5 and cf-background-tab 4/4 vs 4/4, so burst noise, not the GPU. DataDome, 1 run each with GPU: leboncoin pass, tripadvisor/g2/allegro still blocked, so the GPU isn't what DataDome keys on either.
 
 Signed-in, after `systemctl --user restart browserd` (`bx list`: `"gpu": true`): google-signin, linkedin-signin, search-console 3/3; meta-adsmanager 2/3 then 3/3 (the same "session detached" race on its first run as in the 0.2.2 check; not GPU-related). `bench/handoff/run.sh` 0 failures.
+
+## 2026-12-26: launch waits ~50 ms, not ~400 ms, for session restore
+
+`close_restored_tabs` slept 200 ms before each `Target.getTargets` and needed two equal answers, so every launch paid ≥ 400 ms. Chrome's first answer (25-270 ms after connecting) already listed every restored tab in all 23 instrumented launches (3, 30 and 10-window profiles, idle and under load). It now polls every 25 ms and settles on three equal, non-empty answers (bounded at ~2 s).
+
+Sandbox `bx serve` per run (own HOME and runtime dir), old and new binaries alternating run by run, 12 runs each, host shared with other agents (load 15-30 on 16 cores). Restored tabs = `example.org/?seed=N` tabs left when the profile was stopped; load = 8 `nice -n 19` busy loops.
+
+| case | `/start` median / p90, before → after | cold `bx ab open https://example.com` median / p90, before → after |
+|---|---|---|
+| fresh profile | 716 / 748 → 448 / 505 ms | 1293 / 1645 → 1172 / 1367 ms |
+| 3 restored tabs | 577 / 595 → 308 / 357 ms | 1561 / 1727 → 1261 / 1337 ms |
+| 30 restored tabs | 632 / 678 → 386 / 493 ms | 1306 / 1682 → 1042 / 1191 ms |
+| 3 tabs, CPU load | 669 / 887 → 409 / 491 ms | 1685 / 1923 → 1466 / 1556 ms |
+| 30 tabs, CPU load | 776 / 872 → 552 / 706 ms | 1689 / 1801 → 1516 / 1586 ms |
+
+Restored tabs still open 3 s after the launch: 0 in all 440 measured launches (this run and an earlier non-interleaved one), both binaries. `bx stop` right after `bx start`, and during a launch: 5/5 each, no Chrome left on the profile, relaunch clean. Ten restored tabs each in its own window (what agents leave, one window per tab), 3 runs: the first answer came at ~260 ms and already listed all 11 tabs; none left.
+
+Checks: `cargo test` 6/6; `bx bench --fresh` (3 runs): every case 3/3 except the known DataDome failures allegro, g2, tripadvisor 0/3 (leboncoin 3/3).

@@ -109,17 +109,22 @@ impl Browser {
 
     /// Tabs left by earlier sessions would reload under Nand's cookies and pile up: once session
     /// restore settles, keep only one blank tab.
+    ///
+    /// Settled: some tabs (a running Chrome always has one, so none means restore hasn't run yet),
+    /// and the same count three polls in a row, 25 ms apart. Chrome's first answer, ~100 ms after
+    /// connecting, usually lists every restored tab already (bench/RESULTS.md). At most ~2 s.
     async fn close_restored_tabs(&self) {
         let blank = |p: &serde_json::Value| matches!(p["url"].as_str(), Some("about:blank" | "chrome://newtab/" | "chrome://new-tab-page/"));
-        let mut pages = vec![];
-        for _ in 0..10 {
-            tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut pages: Vec<serde_json::Value> = vec![];
+        let mut same = 0;
+        for _ in 0..80 {
             let now = self.cdp.pages().await.unwrap_or_default();
-            let settled = now.len() == pages.len();
+            same = if !now.is_empty() && now.len() == pages.len() { same + 1 } else { 0 };
             pages = now;
-            if settled {
+            if same == 2 {
                 break;
             }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
         if pages.len() == 1 && blank(&pages[0]) {
             return;
