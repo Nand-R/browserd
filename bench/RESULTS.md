@@ -154,3 +154,14 @@ Ordinary pages (Zillow, Nike, Booking, The Verge, YouTube; 15 s of load and scro
 bx now picks the GPU when a render node is openable and a hardware Vulkan ICD exists (`BX_GPU=0` forces software; `bx list` shows `gpu`). `bx bench --runs 3` fresh: all 3/3 except cf-turnstile 2/3 and cf-background-tab 2/3 in the burst; alternating GPU and software one run at a time, cf-turnstile 5/5 vs 5/5 and cf-background-tab 4/4 vs 4/4, so burst noise, not the GPU. DataDome, 1 run each with GPU: leboncoin pass, tripadvisor/g2/allegro still blocked, so the GPU isn't what DataDome keys on either.
 
 Signed-in, after `systemctl --user restart browserd` (`bx list`: `"gpu": true`): google-signin, linkedin-signin, search-console 3/3; meta-adsmanager 2/3 then 3/3 (the same "session detached" race on its first run as in the 0.2.2 check; not GPU-related). `bench/handoff/run.sh` 0 failures.
+
+## 2026-12-26: agent evals (`bench/evals/`)
+
+13 cases recreated from ~20 failure patterns mined from 255 transcripts that ran `bx`. Real `claude -p` Opus agents run each case against a sandbox service, a stub site and a scripted user. The score is the mean per-case pass rate, where a trial passes only when every check does; there are 2–4 trials per case.
+
+| | Score | Still failing |
+|---|---|---|
+| main (0.2.6 bx and skill) | 85/100 | blocked-register 0/4 (`bx check` said `ok` on Chrome's error page), which-account 1/4 (guessed the work account), second-profile 3/4 (`bx session -p` refused) |
+| this change | 100/100 | none |
+
+Nine cases pass on main and stay as regression guards. Their failures came from older skill and CLI versions: forms handed off, `bx wait` loops in T3, emailed codes, empty-ref fills, stale refs, cookie walls, downloads, throttled zeros and a subagent's login. `signup-form` still sent details through `request_secret` in 1 of 2 runs with the first candidate skill, and the skill now says so explicitly. `bench/handoff/run.sh`: 0 failures. Raw runs are in `/tmp/bx-evals/`; summaries are in `bench/evals/results/`.

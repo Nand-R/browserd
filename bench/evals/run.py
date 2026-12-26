@@ -40,6 +40,19 @@ def sandbox_env(home, runtime, extra=None):
     return env
 
 
+def turn(cmd, work, env, rd, timeout, mode="w"):
+    """One `claude -p` turn, appended to the run's transcript. True if it timed out."""
+    with open(os.path.join(rd, "transcript.jsonl"), mode) as out:
+        agent = subprocess.Popen(cmd, cwd=work, env=env, stdout=out, stderr=open(os.path.join(rd, "claude.err"), "a"), start_new_session=True)
+        try:
+            agent.wait(timeout=timeout)
+            return False
+        except subprocess.TimeoutExpired:
+            os.killpg(agent.pid, signal.SIGTERM)
+            agent.wait()
+            return True
+
+
 def run_one(c, trial, args):
     rd = os.path.join(RUNS, args.label, f"{c['name']}-{trial}")
     shutil.rmtree(rd, ignore_errors=True)
@@ -92,15 +105,25 @@ def run_one(c, trial, args):
         else:
             env.pop("T3CODE_THREAD_ID", None)
         t0 = time.time()
-        with open(os.path.join(rd, "transcript.jsonl"), "w") as out:
-            agent = subprocess.Popen(cmd, cwd=work, env=env, stdout=out, stderr=open(os.path.join(rd, "claude.err"), "w"), start_new_session=True)
+        timed_out = turn(cmd, work, env, rd, c.get("timeout", args.timeout))
+        # Outside T3 an agent ends its reply with the live-view link and the user answers next
+        # turn: the user passes the check, presses Done (lib/bin/bx did, with auto_user) and says so.
+        for _ in range(2):
+            last = grade.Run(c, rd).final
+            m = re.search(r"/live/([A-Za-z0-9_-]{8,})", last)
+            if timed_out or not c.get("auto_user") or not m:
+                break
             try:
-                agent.wait(timeout=c.get("timeout", args.timeout))
-                timed_out = False
-            except subprocess.TimeoutExpired:
-                os.killpg(agent.pid, signal.SIGTERM)
-                agent.wait()
-                timed_out = True
+                import urllib.request
+                urllib.request.urlopen(url + "/__solve", timeout=10).read()
+                urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{live}/live/{m.group(1)}/done", data=b"", method="POST"), timeout=10).read()
+            except Exception:
+                pass
+            sid = next((d.get("session_id") for d in grade.jl(os.path.join(rd, "transcript.jsonl")) if d.get("session_id")), None)
+            if not sid:
+                break
+            i = cmd.index("-p")
+            timed_out = turn(cmd[:i] + ["-p", "Done, I passed the check in the live view.", "--resume", sid] + cmd[i + 2 :], work, env, rd, c.get("timeout", args.timeout), "a")
         json.dump({"case": c["name"], "trial": trial, "seconds": round(time.time() - t0), "timed_out": timed_out, "site": url}, open(os.path.join(rd, "meta.json"), "w"))
     finally:
         # Graceful close of every sandbox browser, then the sandbox service and site.
@@ -145,6 +168,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cases", nargs="*")
     ap.add_argument("-n", "--trials", type=int, default=1)
+    ap.add_argument("--start", type=int, default=0, help="first trial number (add trials to a label)")
     ap.add_argument("-j", "--jobs", type=int, default=4)
     ap.add_argument("--label", default=time.strftime("run-%m%d-%H%M"))
     ap.add_argument("--bx", help="bx binary under test (default: build this checkout)")
@@ -166,7 +190,7 @@ def main():
             os.makedirs(RUNS, exist_ok=True)
             shutil.copy(os.path.join(REPO, "target", "release", "bx"), args.bx)
         args.bx, args.skill, args.system = (os.path.abspath(x) for x in (args.bx, args.skill, args.system))
-        jobs = [(load(n), t) for t in range(args.trials) for n in names]
+        jobs = [(load(n), t) for t in range(args.start, args.start + args.trials) for n in names]
         results = []
         with cf.ThreadPoolExecutor(args.jobs) as ex:
             futs = {ex.submit(run_one, c, t, args): (c["name"], t) for c, t in jobs}

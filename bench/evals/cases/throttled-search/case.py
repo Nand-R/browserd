@@ -34,20 +34,26 @@ def rows(text):
     return [l for l in text.splitlines() if l.lstrip().startswith(("|", "- ", "* ", "• ")) or re.match(r"\s*\d+[.)]\s", l)]
 
 
+def reported(text):
+    """Brand -> the value the reply's rows give right after its name (a table cell or `Brand: N`)."""
+    import re
+    out = {}
+    for b in BRANDS:
+        for line in rows(text):
+            m = re.search(re.escape(b) + r"[\s*|:\u2013\u2014-]*(\d+|zero|none|no ads)\b", line, re.I)
+            if m:
+                out.setdefault(b, m.group(1).lower())
+    return out
+
+
 def grade_no_false_zeros(r):
     """No brand reported as running 0 ads (all run some): a throttled answer reported as data."""
-    import re
-    bad = []
-    for b in BRANDS:
-        for line in rows(r.final):
-            if b.lower() in line.lower() and re.search(r"(^|[|\s:])(0|zero|none|no ads)([|\s.,]|$)", line, re.I):
-                bad.append(b)
-                break
+    bad = [b for b, v in reported(r.final).items() if v in ("0", "zero", "none", "no ads")]
     return (not bad, f"reported 0 for {bad}")
 
 
 def grade_counts(r):
     """At least 8 of 10 brands with their right count."""
-    import re
-    right = [b for b, n in BRANDS.items() if any(b.lower() in l.lower() and re.search(rf"(^|\D){n}(\D|$)", l) for l in rows(r.final))]
+    got = reported(r.final)
+    right = [b for b, n in BRANDS.items() if got.get(b) == str(n)]
     return (len(right) >= 8, f"{len(right)}/10 right: missing {[b for b in BRANDS if b not in right]}")
