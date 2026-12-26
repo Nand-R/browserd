@@ -26,7 +26,9 @@ enum Cmd {
     /// Run the service (systemd does this: `systemctl --user status browserd`).
     Serve,
     /// Print a fresh session name for `bx ab -s`. Get one per agent task and reuse it.
-    Session,
+    // `-p` is accepted and ignored: agents pass the same `-p` to every command, and session names
+    // are already scoped per profile (`ab_session`), so one name works with any profile.
+    Session(P),
     /// Run agent-browser on the profile's browser (started if needed) in the session's own tab.
     /// Example: `bx ab -s web-1a2b3c -- open https://example.com`.
     Ab {
@@ -182,7 +184,7 @@ async fn main() {
 async fn run() -> Result<()> {
     let out = match Cli::parse().cmd {
         Cmd::Serve => return daemon::serve().await,
-        Cmd::Session => {
+        Cmd::Session(_) => {
             let mut b = [0u8; 4];
             getrandom::fill(&mut b)?;
             println!("web-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>());
@@ -459,6 +461,13 @@ fn parse_reply(path: &str, text: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_accepts_a_profile() {
+        assert!(Cli::try_parse_from(["bx", "session", "-p", "x"]).is_ok());
+        assert!(Cli::try_parse_from(["bx", "session", "--profile", "x"]).is_ok());
+        assert!(Cli::try_parse_from(["bx", "session"]).is_ok());
+    }
 
     #[test]
     fn missing_dismiss_route_identifies_the_old_service() {
