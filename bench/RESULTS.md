@@ -154,3 +154,20 @@ Ordinary pages (Zillow, Nike, Booking, The Verge, YouTube; 15 s of load and scro
 bx now picks the GPU when a render node is openable and a hardware Vulkan ICD exists (`BX_GPU=0` forces software; `bx list` shows `gpu`). `bx bench --runs 3` fresh: all 3/3 except cf-turnstile 2/3 and cf-background-tab 2/3 in the burst; alternating GPU and software one run at a time, cf-turnstile 5/5 vs 5/5 and cf-background-tab 4/4 vs 4/4, so burst noise, not the GPU. DataDome, 1 run each with GPU: leboncoin pass, tripadvisor/g2/allegro still blocked, so the GPU isn't what DataDome keys on either.
 
 Signed-in, after `systemctl --user restart browserd` (`bx list`: `"gpu": true`): google-signin, linkedin-signin, search-console 3/3; meta-adsmanager 2/3 then 3/3 (the same "session detached" race on its first run as in the 0.2.2 check; not GPU-related). `bench/handoff/run.sh` 0 failures.
+
+## 2026-12-26: `bx check` reads tabs in parallel
+
+`scan` read tabs one after another, each up to 3 s, within `/check`'s 20 s. A hung tab (a busy loop in a background tab; an `alert()` hangs only the visible tab, Chrome suppresses a covered page's) cost the full 3 s, so 8 hung tabs used up the deadline and healthy tabs behind them read "unknown". Now up to 16 tabs are read at once (`buffer_unordered`), output in the same order. Sandbox `bx serve`, data: URLs, 5 runs each:
+
+| Tabs | Before (median, range) | After | Healthy tabs read "unknown", before → after |
+|---|---|---|---|
+| 1 | 7 ms (7–8) | 8 ms (7–9) | 0 → 0 |
+| 50 | 36 ms (30–137) | 20 ms (16–42) | 0 → 0 |
+| 200 | 488 ms (190–531) | 99 ms (59–137) | 0 → 0 |
+| 50 + 1 hung | 3.03 s | 3.08 s | 0 → 0 |
+| 50 + 3 hung | 9.10 s | 3.11 s | 0 → 0 |
+| 50 + 8 hung | 20.0 s | 3.33 s | 11 → 0 |
+| 200 + 8 hung | 20.1 s | 3.54 s | 66 → 0 |
+| 50 + 8 hung, 16 busy cores | 20.1 s | 3.61 s | 17 → 0 |
+
+`bx wait` (one tab) unchanged: same times and answers on a pending, cancelled and hung-tab handoff. `bench/handoff/run.sh` 0 failures; `bx bench --fresh` all 3/3 but the known DataDome cases (cf-antibot 2/3 in the burst, then 3/3 alone).
