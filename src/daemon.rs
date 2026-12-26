@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 
-use crate::browser::{Browser, DETECT, data_dir, set_mode};
+use crate::browser::{Browser, DETECT, blank_tab, data_dir, set_mode};
 
 const LIVE_PAGE: &str = include_str!("../assets/live.html");
 
@@ -258,13 +258,44 @@ fn all_slots(app: &App) -> Vec<(String, Slot)> {
     app.slots.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
+#[derive(Debug, PartialEq)]
+enum Close {
+    Exited,
+    Idle,
+    /// Idle with only blank tabs left (agents end with `tab close`): no one can lose anything.
+    IdleNoTabs,
+}
+
+struct IdleLimits {
+    any: Duration,
+    no_tabs: Duration,
+}
+
+/// Whether the reaper closes a browser. `urls`: its tabs, `None` when Chrome didn't answer (then
+/// only the long limit applies). A pending handoff keeps it open: its user may be on the way.
+fn verdict(dead: bool, pending: bool, idle_for: Duration, urls: Option<&[&str]>, limits: &IdleLimits) -> Option<Close> {
+    let no_tabs = urls.is_some_and(|u| u.iter().all(|u| blank_tab(u)));
+    if dead {
+        Some(Close::Exited)
+    } else if pending {
+        None
+    } else if idle_for > limits.any {
+        Some(Close::Idle)
+    } else {
+        (no_tabs && idle_for > limits.no_tabs).then_some(Close::IdleNoTabs)
+    }
+}
+
 /// Closes browsers that died or sat idle, and expires handoffs nobody finished.
 /// Activity: a bx call or a CDP client attached to a tab (an agent-browser session stays attached
 /// until it idles out). A forgotten tab with a ticking title doesn't count.
 /// Also closes the tab of each session idle past `BX_SESSION_IDLE_MIN` (`close_idle_sessions`).
 async fn reaper(app: App) {
-    let idle = Duration::from_secs(60 * env_num("BX_IDLE_MIN", 30));
     let session_idle = Duration::from_secs(60 * env_num("BX_SESSION_IDLE_MIN", 30));
+    let limits = IdleLimits {
+        any: Duration::from_secs(60 * env_num("BX_IDLE_MIN", 30)),
+        no_tabs: Duration::from_secs(60 * env_num("BX_EMPTY_IDLE_MIN", 5)),
+    };
     loop {
         tokio::time::sleep(Duration::from_secs(30)).await;
         let mut up = HashSet::new();
@@ -287,10 +318,16 @@ async fn reaper(app: App) {
             if pages.iter().flatten().any(|p| p["attached"] == true) {
                 live.touched = Instant::now();
             }
+            let urls: Option<Vec<&str>> = pages.as_ref().map(|p| p.iter().map(|p| p["url"].as_str().unwrap_or_default()).collect());
             let pending = live.handoff.as_ref().is_some_and(|h| h.state == HandoffState::Pending);
-            if dead || (!pending && live.touched.elapsed() > idle) {
+            if let Some(why) = verdict(dead, pending, live.touched.elapsed(), urls.as_deref(), &limits) {
                 if let Some(live) = guard.take() {
-                    eprintln!("bx: closing {name} ({})", if dead { "exited" } else { "idle" });
+                    let why = match why {
+                        Close::Exited => "exited",
+                        Close::Idle => "idle",
+                        Close::IdleNoTabs => "idle, no tabs",
+                    };
+                    eprintln!("bx: closing {name} ({why})");
                     live.handoff.iter().for_each(|h| retire(&app, h));
                     live.browser.close().await;
                 }
@@ -1235,5 +1272,44 @@ mod tests {
         assert_eq!(out, (0..40).collect::<Vec<_>>());
         assert_eq!(peak.load(Ordering::SeqCst), SCAN_PARALLEL);
         assert!(t0.elapsed() < Duration::from_millis(600), "hung items ran one after another: {:?}", t0.elapsed());
+    }
+
+    const LIMITS: IdleLimits = IdleLimits { any: Duration::from_secs(30 * 60), no_tabs: Duration::from_secs(5 * 60) };
+
+    fn at(minutes: u64, urls: Option<&[&str]>, pending: bool) -> Option<Close> {
+        verdict(false, pending, Duration::from_secs(minutes * 60 + 1), urls, &LIMITS)
+    }
+
+    #[test]
+    fn only_blank_tabs_close_after_the_short_limit() {
+        let blank: &[&str] = &["about:blank", "chrome://newtab/", "chrome://new-tab-page/"];
+        assert_eq!(at(4, Some(blank), false), None);
+        assert_eq!(at(5, Some(blank), false), Some(Close::IdleNoTabs));
+        assert_eq!(at(5, Some(&[]), false), Some(Close::IdleNoTabs));
+    }
+
+    #[test]
+    fn a_real_tab_keeps_the_long_limit() {
+        let tabs: &[&str] = &["about:blank", "https://example.com/form"];
+        assert_eq!(at(29, Some(tabs), false), None);
+        assert_eq!(at(30, Some(tabs), false), Some(Close::Idle));
+        assert_eq!(at(29, Some(&[""]), false), None); // a tab without a URL counts as a tab
+    }
+
+    #[test]
+    fn unknown_tabs_keep_the_long_limit() {
+        assert_eq!(at(29, None, false), None);
+        assert_eq!(at(30, None, false), Some(Close::Idle));
+    }
+
+    #[test]
+    fn a_pending_handoff_keeps_it_open() {
+        assert_eq!(at(5, Some(&["about:blank"]), true), None);
+        assert_eq!(at(60, Some(&["https://example.com/"]), true), None);
+    }
+
+    #[test]
+    fn an_exited_browser_is_always_closed() {
+        assert_eq!(verdict(true, true, Duration::ZERO, None, &LIMITS), Some(Close::Exited));
     }
 }
