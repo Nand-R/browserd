@@ -191,7 +191,28 @@ async fn run() -> Result<()> {
         Cmd::Ab { p, session, args } => {
             use std::io::Write;
             refuse_owned(&args)?;
-            let out = run_ab(&[ab_base(&p.profile, &session).await?, args].concat()).await.context("agent-browser did not run")?;
+            let base = ab_base(&p.profile, &session).await?;
+            let mut out = run_ab(&[base.clone(), args.clone()].concat()).await.context("agent-browser did not run")?;
+            let text = String::from_utf8_lossy(&[out.stdout.as_slice(), &out.stderr].concat()).into_owned();
+            if !out.status.success() && is_tab_gone(&text) {
+                match reopen_in_new_tab(&args) {
+                    // `open` replaces the page anyway, so a new tab loses nothing.
+                    Some((retry, url)) => {
+                        eprintln!("bx: your session's tab was gone (closed, or the browser restarted); opened {url} in a new tab");
+                        out = run_ab(&[base, retry].concat()).await.context("agent-browser did not run")?;
+                    }
+                    // Anything else may depend on that tab's state (a popup it had switched to), so the
+                    // agent decides, with a hint in bx's words: agent-browser's names raw `agent-browser`.
+                    None => {
+                        std::io::stdout().write_all(&out.stdout)?;
+                        for l in String::from_utf8_lossy(&out.stderr).lines().filter(|l| !l.trim_start().starts_with("✗ tab_gone:")) {
+                            eprintln!("{l}");
+                        }
+                        eprintln!("{}", tab_gone_hint(&p.profile, &session, last_url(&text)));
+                        std::process::exit(out.status.code().unwrap_or(1));
+                    }
+                }
+            }
             std::io::stdout().write_all(&out.stdout)?;
             std::io::stderr().write_all(&out.stderr)?;
             std::process::exit(out.status.code().unwrap_or(1));
@@ -383,6 +404,64 @@ pub async fn run_ab(args: &[String]) -> std::io::Result<std::process::Output> {
     }
 }
 
+/// agent-browser (0.45) failed because the session's pinned tab is gone (closed, or the browser restarted):
+/// `✗ tab_gone: bound tab is gone (…)`, or `"code":"tab_gone"` with `--json`.
+fn is_tab_gone(text: &str) -> bool {
+    text.lines().any(|l| l.trim_start().starts_with("✗ tab_gone:")) || text.replace(' ', "").contains(r#""code":"tab_gone""#)
+}
+
+fn tab_gone_hint(profile: &str, session: &str, url: Option<&str>) -> String {
+    let p = if profile == "default" { String::new() } else { format!(" -p {profile}") };
+    format!("✗ tab_gone: your session's tab is gone (closed, or the browser restarted). Run `bx ab{p} -s {session} -- tab new {}` to bind a new tab", url.unwrap_or("<url>"))
+}
+
+/// The page the gone tab last showed, from `… (target <id>, last url <url>). …`.
+fn last_url(text: &str) -> Option<&str> {
+    let rest = &text[text.find(", last url ")? + ", last url ".len()..];
+    Some(&rest[..rest.find(").")?]).filter(|u| !u.is_empty() && !u.contains(char::is_whitespace))
+}
+
+/// agent-browser's global options that take a value (`--help`, 0.45), so their values aren't
+/// mistaken for the command word or the URL.
+const AB_VALUE_OPTS: [&str; 38] = [
+    "-d", "--depth", "-s", "--selector", "--profile", "--restore-save", "--restore-check-url", "--restore-check-text", "--restore-check-fn", "--session-name", "--state", "--headers",
+    "--session", "--namespace", "--executable-path", "--extension", "--init-script", "--enable", "--args", "--user-agent", "--proxy", "--proxy-bypass", "--ca-cert", "--hide-scrollbars",
+    "-p", "--provider", "--device", "--screenshot-dir", "--screenshot-quality", "--screenshot-format", "--input-mode", "--cdp", "--cdp-headers", "--color-scheme", "--download-path",
+    "--max-output", "--idle-timeout", "--engine",
+];
+
+/// Indexes of the positional arguments (the command word first), as agent-browser reads them:
+/// options and their values skipped, everything after `--` positional.
+fn positionals(args: &[String]) -> Vec<usize> {
+    let (mut out, mut i) = (vec![], 0);
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            out.extend(i + 1..args.len());
+            break;
+        }
+        if !a.starts_with('-') || a == "-" {
+            out.push(i);
+        } else if AB_VALUE_OPTS.contains(&a) {
+            i += 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// For `open|goto|navigate <url>`: the same command as `tab new <url>`, and the URL.
+fn reopen_in_new_tab(args: &[String]) -> Option<(Vec<String>, &str)> {
+    let pos = positionals(args);
+    let (&cmd, &url) = (pos.first()?, pos.get(1)?);
+    if !matches!(args[cmd].as_str(), "open" | "goto" | "navigate") {
+        return None;
+    }
+    let mut retry = args.to_vec();
+    retry.splice(cmd..=cmd, ["tab".into(), "new".into()]);
+    Some((retry, args[url].as_str()))
+}
+
 /// agent-browser's session names are global and pin a tab: scope them by profile, so one name
 /// used with two profiles gets a tab in each instead of `tab_gone`. The length prefix keeps every
 /// (profile, session) pair distinct, since both may contain `-`.
@@ -459,6 +538,45 @@ fn parse_reply(path: &str, text: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // agent-browser 0.45.0 after `bx stop`, plain and `--json`.
+    const GONE: &str = "⚠ cdp: ws://127.0.0.1:44505/devtools/browser/7fae → ws://127.0.0.1:44291/devtools/browser/80f8 (--cdp), relaunched browser\n✗ tab_gone: bound tab is gone (target BAF39A708E8AFEE68C62CBCC0B7D0F57, last url https://example.com/). Run `agent-browser tab new <url>` to bind a new tab, or `agent-browser tab list` to pick an existing one\n";
+    const GONE_JSON: &str = r#"{"success":false,"data":{"lastUrl":"https://example.com/","targetId":"BAF39A708E8AFEE68C62CBCC0B7D0F57"},"error":"tab_gone: bound tab is gone (target BAF39A708E8AFEE68C62CBCC0B7D0F57, last url https://example.com/). Run `agent-browser tab new <url>` to bind a new tab, or `agent-browser tab list` to pick an existing one","code":"tab_gone"}"#;
+
+    fn args(s: &str) -> Vec<String> {
+        s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn tab_gone_is_detected_from_agent_browser_output() {
+        assert!(is_tab_gone(GONE) && is_tab_gone(GONE_JSON));
+        assert_eq!(last_url(GONE), Some("https://example.com/"));
+        assert_eq!(last_url(GONE_JSON), Some("https://example.com/"));
+        // A page or error that merely mentions it is not the error.
+        assert!(!is_tab_gone("✓ Example Domain\n  https://example.com/tab_gone\n"));
+        assert!(!is_tab_gone("✗ CDP connection failed: tab is not responding and did not recover after activation\n"));
+    }
+
+    #[test]
+    fn only_navigations_reopen_in_a_new_tab() {
+        let a = args("open https://example.com");
+        let (retry, url) = reopen_in_new_tab(&a).unwrap();
+        assert_eq!((retry, url), (args("tab new https://example.com"), "https://example.com"));
+        let a = args("--json --max-output 500 goto --headers {} example.com");
+        let (retry, url) = reopen_in_new_tab(&a).unwrap();
+        assert_eq!((retry, url), (args("--json --max-output 500 tab new --headers {} example.com"), "example.com"));
+        assert_eq!(reopen_in_new_tab(&args("navigate -- -odd")).map(|(_, u)| u), Some("-odd"));
+        for other in ["snapshot -i", "click @e3", "open", "--json get url", "tab list", "fill @e5 -- open"] {
+            assert!(reopen_in_new_tab(&args(other)).is_none(), "{other}");
+        }
+    }
+
+    #[test]
+    fn tab_gone_hint_names_bx_with_the_profile_only_when_not_default() {
+        assert!(tab_gone_hint("default", "web-1", Some("https://example.com/")).contains("`bx ab -s web-1 -- tab new https://example.com/`"));
+        let h = tab_gone_hint("work", "web-1", None);
+        assert!(h.contains("`bx ab -p work -s web-1 -- tab new <url>`") && !h.contains("agent-browser"), "{h}");
+    }
 
     #[test]
     fn missing_dismiss_route_identifies_the_old_service() {
