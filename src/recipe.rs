@@ -191,6 +191,7 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
     let ab = async |args: &[String]| -> Result<Value> {
         let all = [base.as_slice(), &["--json".into()], args].concat();
         let out = tokio::time::timeout(Duration::from_secs(90), crate::run_ab(&all)).await.context("agent-browser hung for 90 s")?.context("agent-browser did not run")?;
+        crate::touch(profile, session).await; // a run takes minutes: each step counts as use
         let v: Value = serde_json::from_slice(&out.stdout).with_context(|| format!("agent-browser gave no JSON: {}", String::from_utf8_lossy(&out.stderr).trim()))?;
         if v["success"] != true {
             bail!("{}", v["error"].as_str().map(String::from).unwrap_or_else(|| v["error"].to_string()));

@@ -192,6 +192,7 @@ async fn run() -> Result<()> {
             use std::io::Write;
             refuse_owned(&args)?;
             let out = run_ab(&[ab_base(&p.profile, &session).await?, args].concat()).await.context("agent-browser did not run")?;
+            touch(&p.profile, &session).await; // a long command (a `wait`) ends later than it began
             std::io::stdout().write_all(&out.stdout)?;
             std::io::stderr().write_all(&out.stderr)?;
             std::process::exit(out.status.code().unwrap_or(1));
@@ -338,9 +339,10 @@ pub fn refuse_owned(args: &[String]) -> Result<()> {
 
 /// The agent-browser options that put a command in the session's own tab of the profile's browser
 /// (started if needed). Chrome's own announced endpoint, not a port probe. Idle sessions detach
-/// after 10 min, so an abandoned agent doesn't keep Chrome "active".
+/// after 10 min, so an abandoned agent doesn't keep Chrome "active". Names the session to the
+/// service, which closes its tab after `BX_SESSION_IDLE_MIN` without a bx call for it.
 pub async fn ab_base(profile: &str, session: &str) -> Result<Vec<String>> {
-    let v = call("POST", "/start", json!({ "profile": profile })).await?;
+    let v = call("POST", "/start", json!({ "profile": profile, "session": session })).await?;
     let ws = v["agent_ws"].as_str().context("no agent endpoint")?.to_string();
     Ok(vec!["--cdp".into(), ws, "--session".into(), ab_session(profile, session), "--pin-tab".into(), "--idle-timeout".into(), "10m".into()])
 }
@@ -348,6 +350,22 @@ pub async fn ab_base(profile: &str, session: &str) -> Result<Vec<String>> {
 /// Where `bx`'s agent-browser sessions keep their state.
 fn ab_dir() -> std::path::PathBuf {
     daemon::run_dir().join("ab")
+}
+
+/// agent-browser's per-session files: `<session>.target` names the tab each session is bound to.
+pub fn ab_run_dir() -> std::path::PathBuf {
+    ab_dir().join("namespaces").join(AB_NAMESPACE).join("run")
+}
+
+/// The `.target` file of `bx`'s session `session` on `profile`.
+pub fn target_file(profile: &str, session: &str) -> std::path::PathBuf {
+    ab_run_dir().join(format!("{}.target", ab_session(profile, session)))
+}
+
+/// Tells the service the session is in use, so the idle backstop leaves its tab open. A service
+/// older than this client has no `/touch`: then it does nothing.
+pub async fn touch(profile: &str, session: &str) {
+    let _ = call("POST", "/touch", json!({ "profile": profile, "session": session })).await;
 }
 
 /// agent-browser's namespace for `bx`'s sessions (the variable beats one in its config file).
@@ -392,10 +410,11 @@ fn ab_session(profile: &str, session: &str) -> String {
 
 /// The CDP target id of the tab agent-browser session `session` is bound to.
 async fn session_tab(profile: &str, session: &str) -> Result<String> {
+    touch(profile, session).await;
     // agent-browser saves each session's tab in `<session>.target`. Reading it, rather than asking
     // agent-browser (which waits for the session's running command, and opens a blank tab for an
     // unknown session), also catches a typo.
-    let file = ab_dir().join("namespaces").join(AB_NAMESPACE).join("run").join(format!("{}.target", ab_session(profile, session)));
+    let file = target_file(profile, session);
     let saved: Value = std::fs::read(&file)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
