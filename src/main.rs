@@ -8,6 +8,7 @@ mod daemon;
 mod recipe;
 mod relay;
 mod secrets;
+mod sessions;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -225,6 +226,9 @@ async fn run() -> Result<()> {
                     eprintln!("bx: {h}");
                 }
             }
+            if out.status.success() && closes(&args) {
+                end_session(&p.profile, &session).await;
+            }
             if let Some(hint) = sleep_hint(&p.profile, &session) {
                 eprintln!("{hint}");
             }
@@ -414,12 +418,12 @@ pub async fn ab_base(profile: &str, session: &str) -> Result<Vec<String>> {
 }
 
 /// Where `bx`'s agent-browser sessions keep their state.
-fn ab_dir() -> std::path::PathBuf {
+pub fn ab_dir() -> std::path::PathBuf {
     daemon::run_dir().join("ab")
 }
 
 /// agent-browser's namespace for `bx`'s sessions (the variable beats one in its config file).
-const AB_NAMESPACE: &str = "bx";
+pub const AB_NAMESPACE: &str = "bx";
 
 /// agent-browser for `bx`: its sessions' state always under `ab_dir` and `AB_NAMESPACE`, whatever
 /// the agent's environment or agent-browser config sets, so `session_tab` finds them.
@@ -609,12 +613,9 @@ async fn session_tab(profile: &str, session: &str) -> Result<String> {
     // agent-browser saves each session's tab in `<session>.target`. Reading it, rather than asking
     // agent-browser (which waits for the session's running command, and opens a blank tab for an
     // unknown session), also catches a typo.
-    let file = ab_dir().join("namespaces").join(AB_NAMESPACE).join("run").join(format!("{}.target", ab_session(profile, session)));
-    let saved: Value = std::fs::read(&file)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+    let id = sessions::target(&sessions::run_dir(), &ab_session(profile, session))
         .with_context(|| format!("no session `{session}` on profile `{profile}` (typo in the name?); `bx ab -s {session} -- open <url>` first"))?;
-    let id = saved["targetId"].as_str().context("unexpected agent-browser session file")?;
+    let id = id.as_str();
     // Never starts the browser: a stopped profile has no session tabs.
     // A slot is briefly busy (another handoff starting, a scan): its entry then has no endpoint.
     let mut tries = 0;
@@ -636,6 +637,32 @@ async fn session_tab(profile: &str, session: &str) -> Result<String> {
         bail!("session `{session}` has no page open; `bx ab -s {session} -- open <url>` first");
     }
     Ok(id.to_string())
+}
+
+/// Whether agent-browser's command in `args` (its first word) ends the session: `close` and its
+/// aliases. `close --all` too, though only this session's own tab and files are freed.
+fn closes(args: &[String]) -> bool {
+    args.iter().take_while(|a| *a != "--").find(|a| !a.starts_with('-')).is_some_and(|c| matches!(c.as_str(), "close" | "quit" | "exit"))
+}
+
+/// After the session's own successful `close`: agent-browser only detached, leaving its tab
+/// rendering and its files behind. Once its daemon is gone, the service closes the tab (unless
+/// another session is bound to it, or a live view or handoff shows it), then the files go.
+/// Best effort and silent: the agent's `close` already succeeded.
+async fn end_session(profile: &str, session: &str) {
+    let (dir, name) = (sessions::run_dir(), ab_session(profile, session));
+    if !sessions::daemon_gone(&dir, &name, std::time::Duration::from_secs(3)).await {
+        return; // a command of the same session started meanwhile: it's in use again
+    }
+    let gone = match sessions::target(&dir, &name) {
+        None => true,
+        Some(t) if sessions::shared(&dir, &name, &t) => true, // the other session keeps the tab
+        // An older service lacks the route (an error): keep the files, so the tab stays reachable.
+        Some(t) => call("POST", "/close-tab", json!({ "profile": profile, "target": t })).await.is_ok_and(|v| v["tab"] != "kept"),
+    };
+    if gone {
+        sessions::forget(&dir, &name);
+    }
 }
 
 /// One HTTP/1.1 request to the service's unix socket (axum answers JSON with Content-Length).
@@ -763,6 +790,17 @@ mod tests {
         assert!(!sleeps_after_ab("bx ab -s w -- fill @e2 \"sleep tight\""));
         assert!(!sleeps_after_ab("bx ab -s w -- open https://x.test && bx check -s w"));
         assert!(!sleeps_after_ab("bx list && sleep 3"));
+    }
+
+    #[test]
+    fn only_close_and_its_aliases_end_a_session() {
+        let a = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        for yes in ["close", "--json close", "quit", "exit", "close --all"] {
+            assert!(closes(&a(yes)), "{yes}");
+        }
+        for no in ["tab close", "open https://x/close", "eval close", "fill @e1 -- close", "-- close"] {
+            assert!(!closes(&a(no)), "{no}");
+        }
     }
 
     #[test]

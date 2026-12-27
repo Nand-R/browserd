@@ -126,6 +126,7 @@ pub async fn serve() -> Result<()> {
         .route("/handoff", post(handoff))
         .route("/wait", post(wait))
         .route("/dismiss", post(dismiss))
+        .route("/close-tab", post(close_tab))
         .with_state(app.clone());
     let live = Router::new()
         .route("/live/{token}", get(live_page))
@@ -142,6 +143,12 @@ pub async fn serve() -> Result<()> {
     set_mode(&sock, 0o600);
     eprintln!("bx: control {}, live 127.0.0.1:{}", sock.display(), tcp.local_addr()?.port());
 
+    // Session files whose tabs a restart closed, left by agents that never ran `close` (or by an
+    // older bx): every new agent-browser daemon reads them all.
+    let swept = crate::sessions::sweep(&crate::sessions::run_dir(), STALE_SESSION);
+    if swept > 0 {
+        eprintln!("bx: forgot {swept} stale agent-browser sessions");
+    }
     tokio::spawn(reaper(app.clone()));
     tokio::select! {
         r = axum::serve(unix, control) => r?,
@@ -167,6 +174,10 @@ async fn sigterm() {
     let mut s = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
     s.recv().await;
 }
+
+/// Session files untouched this long with no daemon are stale. An idle session's files must stay
+/// (the agent comes back to its pinned tab), so only a day without any use counts.
+const STALE_SESSION: Duration = Duration::from_secs(24 * 3600);
 
 /// `tailscale status`, read on first need and kept once it answers (at boot, tailscaled may not
 /// be up yet). Bounded, since handoffs call it.
@@ -670,6 +681,39 @@ async fn dismiss(State(app): State<App>, Json(r): Json<Req>) -> Response {
         crate::browser::x_escape(live.browser.display).await?;
         Ok(json!({ "profile": r.profile, "pressed": "Escape" }))
     })
+    .await;
+    reply(res)
+}
+
+/// Closes a tab whose agent session ended (`bx ab -- close`), so it stops rendering. Never starts
+/// the browser or closes its last tab, and keeps a tab a live view or a pending handoff shows:
+/// the screen is the user's then. Not activity: it doesn't keep the browser from idling out.
+async fn close_tab(State(app): State<App>, Json(r): Json<Req>) -> Response {
+    let res = async {
+        valid(&r.profile)?;
+        let target = r.target.as_deref().context("no target")?;
+        let gone = json!({ "profile": r.profile, "tab": "gone" });
+        let Some(s) = existing(&app, &r.profile) else { return Ok(gone) };
+        let mut g = s.lock().await;
+        let Some(live) = g.as_mut() else { return Ok(gone) };
+        if !live.browser.alive() {
+            return Ok(gone);
+        }
+        let shown = live.handoff.as_ref().is_some_and(|h| state_name(h) == "pending" && h.target.as_deref() == Some(target));
+        if shown || live.browser.relay.watched.load(Ordering::SeqCst) > 0 {
+            return Ok(json!({ "profile": r.profile, "tab": "kept" }));
+        }
+        let pages = live.browser.cdp.pages().await?;
+        if !pages.iter().any(|p| p["targetId"] == target) {
+            return Ok(gone);
+        }
+        if pages.len() == 1 {
+            // Its last tab: Chrome would exit. A blank one takes its place.
+            live.browser.cdp.call("Target.createTarget", json!({ "url": "about:blank" }), None).await?;
+        }
+        live.browser.cdp.call("Target.closeTarget", json!({ "targetId": target }), None).await?;
+        Ok(json!({ "profile": r.profile, "tab": "closed" }))
+    }
     .await;
     reply(res)
 }

@@ -19,7 +19,7 @@ bx ab -s web-1a2b3c4d -- get text body
 bx ab -s web-1a2b3c4d -- wait --text "Results"    # wait for what you expect, not a fixed sleep
 bx check -s web-1a2b3c4d                          # your tab: ok | challenge | blocked | error (didn't load)
 bx ab -s web-1a2b3c4d -- tab close                # when done
-bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps running
+bx ab -s web-1a2b3c4d -- close                    # ends your session: your tab closes, Chrome keeps running
 ```
 
 - Read every result: never `>/dev/null`, `2>&1 | tail -1` or `|| true` on an action, and chain with `&&`. A click that changes the page invalidates its refs: `snapshot -i` again before the next one. `find` takes the action before its options: `find role button click --name "Continue"`. A cookie banner or sticky bar over the page: close it first.
