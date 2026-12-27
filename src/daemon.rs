@@ -97,6 +97,12 @@ fn handoff_ttl() -> Duration {
     Duration::from_secs(60 * env_num("BX_HANDOFF_MIN", 30))
 }
 
+/// How long a live viewer may stay silent (no message, not even a pong) before it stops holding
+/// agents. `BX_VIEWER_SILENT_S` exists for bench/handoff/run.sh, which would otherwise sleep it out.
+fn viewer_silence() -> Duration {
+    Duration::from_secs(env_num("BX_VIEWER_SILENT_S", 60).max(3))
+}
+
 pub async fn serve() -> Result<()> {
     let run_dir = run_dir();
     std::fs::create_dir_all(&run_dir)?;
@@ -136,7 +142,8 @@ pub async fn serve() -> Result<()> {
     tokio::spawn(reaper(app.clone()));
     tokio::select! {
         r = axum::serve(unix, control) => r?,
-        r = axum::serve(tcp, live) => r?,
+        // Live-view frames are many small writes: Nagle held them back for the viewer's delayed ACK.
+        r = axum::serve(axum::serve::ListenerExt::tap_io(tcp, |s| { let _ = s.set_nodelay(true); }), live) => r?,
         _ = tokio::signal::ctrl_c() => {},
         _ = sigterm() => {},
     }
@@ -244,24 +251,25 @@ async fn reaper(app: App) {
         for (name, s) in all_slots(&app) {
             let Ok(mut guard) = s.try_lock() else { continue }; // busy: launching, closing, in use
             let Some(live) = guard.as_mut() else { continue };
-            if let Some(h) = &mut live.handoff {
-                if h.state == HandoffState::Pending && h.created.elapsed() > handoff_ttl() {
-                    h.end(HandoffState::Expired);
-                    app.tokens.lock().unwrap().remove(&h.token);
-                    live.browser.stop_vnc();
-                }
+            if let Some(h) = &mut live.handoff
+                && h.state == HandoffState::Pending
+                && h.created.elapsed() > handoff_ttl()
+            {
+                h.end(HandoffState::Expired);
+                app.tokens.lock().unwrap().remove(&h.token);
+                live.browser.stop_vnc();
             }
             let dead = !live.browser.alive();
             if !dead && live.browser.cdp.pages().await.unwrap_or_default().iter().any(|p| p["attached"] == true) {
                 live.touched = Instant::now();
             }
             let pending = live.handoff.as_ref().is_some_and(|h| h.state == HandoffState::Pending);
-            if dead || (!pending && live.touched.elapsed() > idle) {
-                if let Some(live) = guard.take() {
-                    eprintln!("bx: closing {name} ({})", if dead { "exited" } else { "idle" });
-                    live.handoff.iter().for_each(|h| retire(&app, h));
-                    live.browser.close().await;
-                }
+            if (dead || (!pending && live.touched.elapsed() > idle))
+                && let Some(live) = guard.take()
+            {
+                eprintln!("bx: closing {name} ({})", if dead { "exited" } else { "idle" });
+                live.handoff.iter().for_each(|h| retire(&app, h));
+                live.browser.close().await;
             }
         }
     }
@@ -339,13 +347,12 @@ async fn ensure(app: &App, profile: &str) -> Result<Slot> {
     }
     let s = slot(app, profile);
     let mut guard = s.lock().await;
-    if let Some(live) = guard.as_mut() {
-        if !live.browser.alive() {
-            if let Some(dead) = guard.take() {
-                dead.handoff.iter().for_each(|h| retire(app, h));
-                dead.browser.close().await;
-            }
-        }
+    if let Some(live) = guard.as_mut()
+        && !live.browser.alive()
+        && let Some(dead) = guard.take()
+    {
+        dead.handoff.iter().for_each(|h| retire(app, h));
+        dead.browser.close().await;
     }
     if guard.is_none() {
         // Checked again under the slot lock: shutdown may have snapshotted the slots meanwhile.
@@ -457,21 +464,37 @@ async fn tabs(app: &App, profile: &str, deadline: Instant, only: Option<String>)
 }
 
 /// Tab states with only each URL's origin: other agents' tabs may hold tokens or private pages.
+/// Tabs are read concurrently, so a few hung tabs cost one 3 s wait, not one each.
 async fn scan(cdp: Arc<crate::cdp::Cdp>, deadline: Instant, only: Option<String>) -> Result<Value> {
-    let mut out = vec![];
-    for p in cdp.pages().await? {
-        let id = p["targetId"].as_str().unwrap_or_default();
-        if only.as_ref().is_some_and(|o| o != id) {
-            continue;
+    let pages: Vec<Value> = cdp.pages().await?.into_iter().filter(|p| only.as_ref().is_none_or(|o| p["targetId"] == o.as_str())).collect();
+    let ids: Vec<String> = pages.iter().map(|p| p["targetId"].as_str().unwrap_or_default().to_string()).collect();
+    let states = in_order(ids.into_iter().map(|id| {
+        let cdp = cdp.clone();
+        async move {
+            // A tab stuck on an alert or a hung renderer must not stall `bx check` / `bx wait`.
+            let left = deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(3));
+            if left.is_zero() { None } else { cdp.eval(&id, DETECT, left).await.ok() }
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or("unknown".into())
         }
-        // A tab stuck on an alert or a hung renderer must not stall `bx check` / `bx wait`.
-        let left = deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(3));
-        let state = if left.is_zero() { None } else { cdp.eval(id, DETECT, left).await.ok() }
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or("unknown".into());
-        out.push(json!({ "origin": origin(p["url"].as_str().unwrap_or_default()), "state": state }));
-    }
-    Ok(json!(out))
+    }))
+    .await;
+    let out = pages.iter().zip(states).map(|(p, state)| json!({ "origin": origin(p["url"].as_str().unwrap_or_default()), "state": state }));
+    Ok(json!(out.collect::<Vec<_>>()))
+}
+
+/// Tabs read at once: enough that hung tabs don't queue, few enough that a 200-tab profile
+/// doesn't open 200 CDP sessions together.
+const SCAN_PARALLEL: usize = 16;
+
+/// Runs `futs` with at most `SCAN_PARALLEL` at a time and returns their outputs in input order.
+/// Unordered underneath, so one slow future never holds back the ones behind it.
+async fn in_order<T>(futs: impl Iterator<Item = impl Future<Output = T>>) -> Vec<T> {
+    use futures_util::StreamExt;
+    let indexed = futs.enumerate().map(|(i, f)| async move { (i, f.await) });
+    let mut done: Vec<(usize, T)> = futures_util::stream::iter(indexed).buffer_unordered(SCAN_PARALLEL).collect().await;
+    done.sort_unstable_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, v)| v).collect()
 }
 
 /// `https://host:port` for web URLs, else just the scheme (`data:`, `about:`, `chrome:`).
@@ -581,6 +604,19 @@ async fn lineage(cdp: &crate::cdp::Cdp, pages: &[Value], root: &str) -> Vec<Stri
 
 async fn bring_front(cdp: &crate::cdp::Cdp, family: &[String], display: u32) -> Result<()> {
     let before = crate::browser::x_focus(display).await;
+    // Already in front: the keyboard is in a window whose title is that of the last of `family`
+    // and of no other tab. Activating changes nothing on X then, so the wait below can't end early.
+    // (Not the page's own focus: a covered popup can report it.)
+    let in_front = match (before, family.last()) {
+        (Some((top, owner)), Some(t)) if top == owner => match (crate::browser::x_name(display, top).await, cdp.pages().await) {
+            (Some(name), Ok(pages)) => {
+                let shows = |p: &&Value| p["title"].as_str().is_some_and(|s| !s.is_empty() && (name == s || name.starts_with(&format!("{s} - "))));
+                matches!(pages.iter().filter(shows).collect::<Vec<_>>()[..], [p] if p["targetId"] == t.as_str())
+            }
+            _ => false,
+        },
+        _ => false,
+    };
     for t in family {
         cdp.call("Target.activateTarget", json!({ "targetId": t }), None).await?;
     }
@@ -598,6 +634,7 @@ async fn bring_front(cdp: &crate::cdp::Cdp, family: &[String], display: u32) -> 
                 }
                 break;
             }
+            _ if in_front => break,
             _ => tokio::time::sleep(Duration::from_millis(30)).await,
         }
     }
@@ -827,9 +864,11 @@ async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant, wat
     let (mut tx, mut rx) = ws.split();
     let (mut vr, mut vw) = vnc.into_split();
     // A viewer that goes silent (a laptop asleep, a dropped network) would hold agents' clicks back
-    // until the deadline: pings every 20 s, and 60 s without a message (a pong counts) ends it.
+    // until the deadline: 60 s (`viewer_silence`) without a message ends it; a pong counts, and
+    // pings go out three times per window.
+    let silence = viewer_silence();
     let up = async {
-        while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_secs(60), rx.next()).await {
+        while let Ok(Some(Ok(m))) = tokio::time::timeout(silence, rx.next()).await {
             let data = match m {
                 Message::Binary(b) => b,
                 Message::Close(_) => break,
@@ -842,7 +881,7 @@ async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant, wat
     };
     let down = async {
         let mut buf = vec![0u8; 64 * 1024];
-        let mut ping = tokio::time::interval(Duration::from_secs(20));
+        let mut ping = tokio::time::interval(silence / 3);
         loop {
             let m = tokio::select! {
                 r = vr.read(&mut buf) => match r {
@@ -857,4 +896,32 @@ async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant, wat
         }
     };
     tokio::select! { _ = up => {}, _ = down => {}, _ = tokio::time::sleep_until(deadline.into()) => {} }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Output keeps input order, and slow items run alongside fast ones instead of in front of them.
+    #[tokio::test]
+    async fn in_order_is_ordered_bounded_and_unblocked() {
+        let running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let peak = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let t0 = tokio::time::Instant::now();
+        // 40 items; every 10th "hangs" for 300 ms, the rest take 1 ms.
+        let out = in_order((0..40).map(|i| {
+            let (running, peak) = (running.clone(), peak.clone());
+            async move {
+                let n = running.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(n, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(if i % 10 == 0 { 300 } else { 1 })).await;
+                running.fetch_sub(1, Ordering::SeqCst);
+                i
+            }
+        }))
+        .await;
+        assert_eq!(out, (0..40).collect::<Vec<_>>());
+        assert_eq!(peak.load(Ordering::SeqCst), SCAN_PARALLEL);
+        assert!(t0.elapsed() < Duration::from_millis(600), "hung items ran one after another: {:?}", t0.elapsed());
+    }
 }
