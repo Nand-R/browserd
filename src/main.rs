@@ -203,6 +203,9 @@ async fn run() -> Result<()> {
                     eprintln!("bx: {h}");
                 }
             }
+            if let Some(hint) = sleep_hint(&p.profile, &session) {
+                eprintln!("{hint}");
+            }
             std::process::exit(out.status.code().unwrap_or(1));
         }
         Cmd::Run { name: None, .. } => recipe::list()?,
@@ -429,6 +432,37 @@ pub async fn run_ab(args: &[String]) -> std::io::Result<std::process::Output> {
     }
 }
 
+/// Agents `sleep` after `bx ab` (1,409 times, 1.7 h in three weeks of transcripts), though `open`
+/// and a click that loads a page return once it has loaded. Their shell runs the whole tool call as
+/// `bash -c <command>`, so the parent's command line shows the sleep: say what to do instead, once
+/// per tool call (a chain of `bx ab`s shares the parent).
+fn sleep_hint(profile: &str, session: &str) -> Option<String> {
+    let ppid = std::os::unix::process::parent_id();
+    let cmd = std::fs::read(format!("/proc/{ppid}/cmdline")).ok()?;
+    if !sleeps_after_ab(&String::from_utf8_lossy(&cmd)) {
+        return None;
+    }
+    // The parent's start time keeps a reused pid from inheriting an older shell's "said it".
+    let stat = std::fs::read_to_string(format!("/proc/{ppid}/stat")).ok()?;
+    let start = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?;
+    let dir = ab_dir().join("sleep-hints");
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(format!("{ppid}-{start}"))).ok()?;
+    let p = if profile == "default" { String::new() } else { format!(" -p {profile}") };
+    Some(format!(
+        "bx: no need to `sleep` after `bx ab`: `open`, and a click that loads a page, return once it has loaded, so `snapshot` right away. \
+For content that shows up later, `bx ab{p} -s {session} -- wait --text \"...\"` (or `wait <css>`, `wait --fn \"<js>\"`) returns the moment it shows. \
+(Pacing requests on purpose? Ignore this.)"
+    ))
+}
+
+/// Whether a shell command line runs `sleep <seconds>` somewhere after a `bx ab`.
+fn sleeps_after_ab(cmd: &str) -> bool {
+    let Some(i) = cmd.find("bx ab") else { return false };
+    let words: Vec<&str> = cmd[i..].split(|c: char| c.is_whitespace() || c == '\0' || ";&|()`{}".contains(c)).filter(|w| !w.is_empty()).collect();
+    words.windows(2).any(|w| w[0] == "sleep" && w[1].starts_with(|c: char| c.is_ascii_digit() || c == '.'))
+}
+
 /// agent-browser's session names are global and pin a tab: scope them by profile, so one name
 /// used with two profiles gets a tab in each instead of `tab_gone`. The length prefix keeps every
 /// (profile, session) pair distinct, since both may contain `-`.
@@ -519,6 +553,18 @@ mod tests {
         let t = "✗ tab_gone: bound tab is gone. Run `agent-browser tab new <url>` to bind a new one\n⚠ Chrome 150 is behind; run `agent-browser install`\n";
         assert_eq!(in_bx_terms(t, "work", "web-1"), "✗ tab_gone: bound tab is gone. Run `bx ab -p work -s web-1 -- tab new <url>` to bind a new one\n");
         assert_eq!(hints("✗ Unknown ref: e32").len(), 1);
+    }
+
+    #[test]
+    fn sleeps_after_ab_sees_only_a_sleep_that_follows_bx_ab() {
+        assert!(sleeps_after_ab("bx ab -s web-1 -- click @e3 && sleep 3 && bx ab -s web-1 -- snapshot -i"));
+        assert!(sleeps_after_ab("bash\0-c\0bx ab -s w -- open https://x.test;sleep 2"));
+        assert!(sleeps_after_ab("for p in 1 2; do bx ab -s w -- open u$p; sleep 0.5; done"));
+        assert!(sleeps_after_ab("bx ab -s w -- open u && (sleep 4)"));
+        assert!(!sleeps_after_ab("sleep 5; bx ab -s w -- snapshot -i"));
+        assert!(!sleeps_after_ab("bx ab -s w -- fill @e2 \"sleep tight\""));
+        assert!(!sleeps_after_ab("bx ab -s w -- open https://x.test && bx check -s w"));
+        assert!(!sleeps_after_ab("bx list && sleep 3"));
     }
 
     #[test]
