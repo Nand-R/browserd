@@ -11,6 +11,8 @@ BX=$PWD/target/release/bx H=$PWD/bench/handoff
 # each other.
 export BX_CHROME="${BX_CHROME:-$(readlink -f ~/.local/opt/google-chrome)/opt/google/chrome/chrome}"
 export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) BX_LIVE_PORT=0 BX_LIVE_USER=test@example BX_LIVE_URL=https://sandbox.invalid
+# A silent viewer is dropped after 10 s instead of 60, so the check below doesn't sleep a minute.
+export BX_VIEWER_SILENT_S=10
 chmod 700 "$XDG_RUNTIME_DIR"
 # bx keeps agent-browser's sessions here (in the private runtime dir), so `close --all` below never
 # reaches real agents' sessions.
@@ -99,8 +101,8 @@ must $V tab "$VT"; sleep 3; back=$(gate); st=$($V eval "document.getElementById(
 [ "$shown$hidden$back" = 101 ] && echo "ok    live page holds agents while shown, not while hidden" \
   || { echo "FAIL  live page gate shown/hidden/shown-again: $shown$hidden$back (want 101), status $st"; fails=$((fails+1)); }
 $BX stop -p viewer >/dev/null 2>&1
-# A viewer that stops answering (a laptop asleep) stops holding agents within ~60 s.
-node $H/viewer.mjs "$LIVE" "$TOKEN" & VW=$!; sleep 1; before=$(gate); kill -STOP $VW; sleep 65; after=$(gate); kill -9 $VW 2>/dev/null
+# A viewer that stops answering (a laptop asleep) stops holding agents (60 s; 10 s here).
+node $H/viewer.mjs "$LIVE" "$TOKEN" & VW=$!; sleep 1; before=$(gate); kill -STOP $VW; sleep 13; after=$(gate); kill -9 $VW 2>/dev/null
 [ "$before$after" = 10 ] && echo "ok    a silent viewer stops holding agents" || { echo "FAIL  silent viewer gate before/after: $before$after (want 10)"; fails=$((fails+1)); }
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
 # Page Escape can leave the popup reporting focus even when X gives another window the keyboard.
