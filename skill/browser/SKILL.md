@@ -41,50 +41,9 @@ A *recipe* is a task you worked out once (the `bx ab` steps, plus JS that reads 
 
 1. Before working a page out, run `bx run` (no name): it lists saved recipes with `about` and params. If one fits, `bx run <name> -s <session> --param query=adidas` (`--limit 200` stops early). It prints `{count, stopped, items}`, every item checked against the recipe's schema.
 2. If it fails, the error names the step, its intent (`what`) and the file; your tab stays on the page. Look (`snapshot -i`), fix that step or `extract.js` so it does `what` again, and run it again until it passes. A schema mismatch means the JS reads the page wrong, or the data really changed shape (then change the schema too).
-3. No recipe fits and the task will repeat: do it with `bx ab` first (sign in there too: params are for queries and filters, secrets stay in `bx secret`), then write `~/.local/share/browserd/recipes/<name>.toml` and run it until it passes. Selectors must survive a reload: CSS selectors or `find role|text|label …`, never refs (`@e3`); `bx run` refuses refs.
+3. No recipe fits and the task will repeat: do it with `bx ab` first (sign in there too: params are for queries and filters, secrets stay in `bx secret`), then write `~/.local/share/browserd/recipes/<name>.toml` and run it until it passes.
 
-```toml
-about = "Active ads in the Meta Ad Library for a keyword and country"
-params = { query = "nike", country = "NL" }   # defaults; {{query}} as is (a whole argument: put `--` before it in type/fill),
-                                              # {{query:url}} inside a URL, {{query:js}} inside the js
-
-[[step]]
-what = "search results: active ads for the keyword in the country"   # the intent a repair keeps
-ab = ["open", "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country={{country:url}}&q={{query:url}}"]
-
-[[step]]
-what = "the first ad cards have loaded"
-ab = ["wait", "--text", "Library ID"]                                  # a check: fails when the page changed
-
-[extract]
-key = "id"                        # dedupe across rounds
-js = '''[...document.querySelectorAll("…")].map(card => ({ id: …, advertiser: …, started: … }))'''
-
-[extract.more]                    # one round, repeated until two rounds in a row add nothing
-rounds = 300                      # cap (default 100)
-
-[[extract.more.step]]
-what = "remember how many ads are on the page"
-ab = ["eval", "window.bxCount = document.querySelectorAll('…').length"]
-
-[[extract.more.step]]
-what = "scroll to load the next ads"
-ab = ["scroll", "down", "20000"]
-
-[[extract.more.step]]                                                  # wait for the count, not a fixed time: slow loads
-what = "wait until more ads show (times out at the end of the list)"   # would end the run early
-ab = ["wait", "--fn", "document.querySelectorAll('…').length > window.bxCount", "--timeout", "8000"]
-optional = true                   # a failing step ends the run, unless it may not apply (this wait at the end,
-                                  # a "Show more" button that comes and goes, a next-page link gone on the last page, a cookie banner)
-
-[extract.schema]                  # JSON Schema for one item; make it strict, so garbage fails
-type = "object"
-required = ["id", "advertiser", "started"]
-additionalProperties = false
-properties = { id = { type = "string", pattern = "^[0-9]+$" }, advertiser = { type = "string", minLength = 1 }, started = { type = "string", format = "date" } }
-```
-
-Full examples (Meta and LinkedIn Ad Library): https://github.com/Nand-R/browserd/tree/main/bench/recipes
+Before writing or fixing a recipe file, read `recipes.md` in this skill's directory: the format, with an example.
 
 ## Forms, logins, 2FA
 
@@ -99,20 +58,11 @@ Logins, in order:
 1. Saved login: `bx secret list` shows names and fields, no values. Two entries fit the site (a personal and a work account): ask which with your question tool (their usernames as options) unless the task says; never guess. If the site is there, fill in one command: `v=$(bx secret get <site> password) && bx ab -s <name> -- fill @e5 -- "$v"`. The `&&` skips the fill if the lookup fails (an empty fill clears the field), `--` keeps a value that starts with `-` from being read as an option, and the value never lands in your output.
 2. No saved login, or a new account: in T3, call `request_secret` with `delivery: "file"` and two fields, `username` (`secret: false`) and `password`, and a `reason` naming the site and account. Store each with `bx secret set <site> <field> --file <path>`, delete the files, then fill as in step 1. Ask only when a page needs a login.
 3. Passkey offered: skip it (a phone's passkey needs Bluetooth range of this server). Click "Try another way", "Use your password" or "Other options" and pick a password or code. A page stuck on "Face, fingerprint, PIN or security key" or "Use your security key" has Chrome's own passkey dialog over it, which `press Escape` and snapshots can't reach: `bx dismiss -s <name>` cancels it, then `snapshot -i` for the other ways.
-4. A code (2FA, or a phone or email check): if the site has a `totp` field, `v=$(bx totp <site>) && bx ab -s <name> -- fill @e7 -- "$v"`. Sent by email and your instructions name a mail reader (like `icloud-mail`): read it there and fill it yourself. Otherwise call `request_secret` with one field, `code` (`delivery: "file"`), and a `reason` naming the site and where the code arrives (app, SMS, email). Fill it at once (codes expire), then delete the file. The first time for a site, add that its setup key would let agents make the codes (below); don't ask for the key itself.
+4. A code (2FA, or a phone or email check): if the site has a `totp` field, `v=$(bx totp <site>) && bx ab -s <name> -- fill @e7 -- "$v"`. Sent by email and your instructions name a mail reader (like `icloud-mail`): read it there and fill it yourself. Otherwise call `request_secret` with one field, `code` (`delivery: "file"`), and a `reason` naming the site and where the code arrives (app, SMS, email). Fill it at once (codes expire), then delete the file. The first time for a site, add that its setup key would let agents make the codes (`totp-setup.md`); don't ask for the key itself.
 5. "Approve on your phone": in T3, ask with your question tool (as in the live view below): which site and device, options `Done` and `Can't do it`; then `snapshot`. Outside T3, tell your user in the chat, then `snapshot` every few seconds until the page moves on.
 6. Only a human can do it in the browser (a CAPTCHA or bot check, a page you can't work out, or a login outside T3 when you talk to your user yourself): use the live view below. As a subagent without `request_secret` or a question tool, never hand off a login, code or detail: stop and return what you need (site, account, which field) to your parent, who asks your user and passes it on.
 
-### 2FA setup key (when your user offers one)
-
-Stored as field `totp`, it lets `bx totp <site>` make the codes, so step 4 needs nothing from your user.
-
-1. Show them how to get it (`send_to_user`). Apple Passwords shows codes but not the key:
-   - On a Mac: Passwords, File, Export All Passwords…; copy the site's `OTPAuth` cell (`otpauth://…`), then delete the CSV and empty the Bin (it holds every password).
-   - Or on the site: its 2FA settings, set up the authenticator app again, "setup key" under the QR code. They add that same key to Apple Passwords (the site's entry, Set Up Verification Code, Enter Setup Key), then finishes on the site with a code from Passwords.
-   - Other authenticator apps: an `otpauth://` export, or the site route above.
-2. `request_secret` (`delivery: "file"`), one field `totp` (the link or the key); `bx secret set <site> totp --file <path>`; delete the file.
-3. Check it matches their phone: `request_secret` with one field `code` (what their app shows now), `bx totp <site> --check <path>`, delete the file. `"match": false`: tell them; usually another site's key, or a new key their phone doesn't have yet.
+When your user offers a 2FA setup key, read `totp-setup.md` in this skill's directory.
 
 Never print secret values in chat, logs, commits or screenshots.
 
