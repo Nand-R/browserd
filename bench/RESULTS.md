@@ -155,6 +155,54 @@ bx now picks the GPU when a render node is openable and a hardware Vulkan ICD ex
 
 Signed-in, after `systemctl --user restart browserd` (`bx list`: `"gpu": true`): google-signin, linkedin-signin, search-console 3/3; meta-adsmanager 2/3 then 3/3 (the same "session detached" race on its first run as in the 0.2.2 check; not GPU-related). `bench/handoff/run.sh` 0 failures.
 
+## 2026-12-26: the relay turns Nagle off
+
+Chrome answers `Target.attachToTarget` with two messages back to back (the attached event, then the reply). The relay's sockets kept Nagle on, so the second waited for the agent's delayed ACK: ~42 ms per attach. agent-browser attaches to every tab when a session starts (a new `bx ab` session, or the first command after its 10 min idle exit), so a cold command grew ~50 ms per tab. The relay now sets `TCP_NODELAY` on the agent's socket and on its connection to Chrome.
+
+Two sandbox services (origin/main and the fix, same Chrome 158) side by side, runs alternated; ms, median / p90:
+
+| | before | after |
+|---|---|---|
+| `Target.attachToTarget` through the relay (n=30; direct to Chrome 0.2) | 41.9 / 42.9 | 0.2 / 0.3 |
+| cold `bx ab get url`, 3 tabs (n=12) | 658 / 909 | 426 / 678 |
+| cold `bx ab get url`, 20 tabs | 1342 / 1466 | 478 / 753 |
+| cold `bx ab get url`, 50 tabs | 2779 / 4251 | 551 / 1399 |
+| same, 20 tabs, 8 extra busy loops | 1573 / 1887 | 562 / 1405 |
+| full-page `Page.captureScreenshot`, Wikipedia World War II (22 MB message) | 4168 / 4763 | 3865 / 4563 |
+
+The host was shared with other agents (load 6-17), hence the spread; warm commands are unchanged. An agent-browser daemon killed mid-screenshot (`kill -9` by pid) left the relay serving: the next session's command and attaches worked. The daemon's own CDP client (`src/cdp.rs`, straight to Chrome) shows no such stall with Nagle on (attach + evaluate + detach 0.4-1.2 ms, 4 in flight 2.6-6.3 ms), so it stays as is.
+
+Checks: `cargo test` 6/6; `bench/handoff/run.sh` 0 failures; `bx bench --fresh` (3 runs) every case 3/3 except the four DataDome known failures (allegro 1/3, g2 0/3, tripadvisor 0/3; leboncoin 3/3). Signed-in cases not run (the service still has the old relay).
+## 2026-12-26: TCP_NODELAY on the live view
+
+The live view's TCP listener left Nagle on, so the small writes of each framebuffer update waited for the viewer's delayed ACK. Now each accepted connection sets `TCP_NODELAY`. Measured with an RFB-over-WebSocket client that behaves like noVNC 1.6's defaults (Tight, quality 6, compression 2, one incremental request per update), on two sandbox services (old and new binary), interleaved runs, 1920×1080, a shared host at load 25–44. Medians:
+
+| case | runs | before | after |
+|---|---|---|---|
+| full-screen CSS animation, local | 22 | 8.4 fps, 1.37 MB/s | 13.2 fps, 2.02 MB/s |
+| 48 px spinner, local | 12 | 18.9 fps | 34.0 fps |
+| keypress → screen update, local | 120 keys | 78 ms (p90 99) | 40 ms (p90 61) |
+| full screen, 50 Mbit / 20 ms RTT | 12 | 9.6 fps | 12.0 fps |
+| spinner, 50 Mbit / 20 ms | 12 | 13.6 fps | 20.1 fps |
+| keypress, 50 Mbit / 20 ms | 60 keys | 101 ms | 60 ms |
+| full screen, 10 Mbit / 20 ms | 5 | 5.0 fps | 5.8 fps (bandwidth-bound) |
+| spinner, 10 Mbit / 20 ms | 5 | 13.2 fps | 20.6 fps |
+
+First frame is unchanged (spinner 251 vs 256 ms, static 225 vs 220 ms). The full-screen spread is wide under the host's load (after: 3.6–23 fps). Links were emulated with a userspace delay and rate-cap proxy. A viewer SIGKILLed mid-stream releases agents' commands within 0.05–0.5 s on both binaries (the closed socket ends the bridge, with no wait for the 60 s silence timeout), and a new viewer connects and streams. The WebSocket↔x11vnc bridge has no buffering to fix: unix sockets have no Nagle, reads go out as one message each, and `send` flushes.
+## 2026-12-26: `bring_front` returns at once when the tab is already in front
+
+`bring_front` (`bx dismiss`, a first `bx handoff`) polled X up to 10 × 30 ms for the keyboard to move. When the agent's window already had it, nothing moved and every call slept the full ~313 ms. It now checks first: the window holding the keyboard is a top-level window (no dialog) whose `_NET_WM_NAME` is the last family tab's title, and no other tab has that title. Then it still activates the tabs but skips the wait. Duplicate or empty titles fall back to the old wait (measured: 328 ms, unchanged). A popup that only reports focus from the page side no longer matters, since the check reads X. The x11vnc socket poll went from 100 ms to 10 ms steps. The socket appears after ~30-45 ms.
+
+Sandbox `bx serve` (as `bench/handoff/run.sh`), 12 runs per cell, ms median / p90. Every run checked that each Escape reached the agent's page (36/36):
+
+| | before | after |
+|---|---|---|
+| `bx dismiss`, tab in front | 325 / 329 | 10 / 11 |
+| `bx dismiss`, covered by another agent's tab | 10 / 47 | 12 / 41 |
+| first `bx handoff` | 428 / 435 | 44 / 45 |
+| repeat `bx handoff` | 10 / 14 | 10 / 13 |
+
+8 nice busy loops (16 cores, host load avg 13-21 from other users), before and after interleaved: dismiss in front 349-384 → 12-20, first handoff 446-456 → 49-68. With 24 tabs in their own windows: dismiss in front 331-385 → 15-22, first handoff 432-439 → 61-73. Covered and repeat calls didn't change beyond noise. `bench/handoff/run.sh` 0 failures.
 ## 2026-12-26: `bx check` reads tabs in parallel
 
 `scan` read tabs one after another, each up to 3 s, within `/check`'s 20 s. A hung tab (a busy loop in a background tab; an `alert()` hangs only the visible tab, Chrome suppresses a covered page's) cost the full 3 s, so 8 hung tabs used up the deadline and healthy tabs behind them read "unknown". Now up to 16 tabs are read at once (`buffer_unordered`), output in the same order. Sandbox `bx serve`, data: URLs, 5 runs each:

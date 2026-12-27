@@ -135,10 +135,10 @@ impl Browser {
 
     /// Unix socket of an x11vnc on this display, started on first use.
     pub async fn vnc_socket(&mut self, run_dir: &Path) -> Result<PathBuf> {
-        if let Some((child, sock)) = &mut self.vnc {
-            if matches!(child.try_wait(), Ok(None)) {
-                return Ok(sock.clone());
-            }
+        if let Some((child, sock)) = &mut self.vnc
+            && matches!(child.try_wait(), Ok(None))
+        {
+            return Ok(sock.clone());
         }
         let sock = run_dir.join(format!("vnc-{}.sock", self.profile));
         let _ = std::fs::remove_file(&sock);
@@ -260,6 +260,24 @@ pub async fn x_focus(display: u32) -> Option<(u32, u32)> {
     tokio::time::timeout(Duration::from_millis(300), ask).await.ok().flatten()
 }
 
+/// The title Chrome gave top-level `window` (`_NET_WM_NAME`, UTF-8; it sets no `WM_NAME`).
+pub async fn x_name(display: u32, window: u32) -> Option<String> {
+    let ask = async {
+        let mut x = X::open(display).await?;
+        let mut atom = async |name: &[u8]| {
+            // InternAtom: the name's length, then the name padded to 4 bytes.
+            let mut args = vec![name.len() as u32];
+            args.extend(name.chunks(4).map(|c| u32_at(&[c, &[0; 4][c.len()..]].concat(), 0)));
+            x.ask(16, &args).await.map(|(r, _)| u32_at(&r, 8))
+        };
+        let (prop, utf8) = (atom(b"_NET_WM_NAME").await?, atom(b"UTF8_STRING").await?);
+        let (head, data) = x.ask(20, &[window, prop, utf8, 0, 256]).await?; // GetProperty, up to 1 KiB
+        let len = (u32_at(&head, 16) as usize).min(data.len());
+        Some(String::from_utf8_lossy(&data[..len]).into_owned())
+    };
+    tokio::time::timeout(Duration::from_millis(300), ask).await.ok().flatten()
+}
+
 /// The topmost shown dialog of Chrome's own (file picker) that belongs to top-level window `owner`.
 pub async fn x_dialog_of(display: u32, owner: u32) -> Option<u32> {
     let ask = async {
@@ -267,7 +285,7 @@ pub async fn x_dialog_of(display: u32, owner: u32) -> Option<u32> {
         let (tree, _) = x.ask(15, &[owner]).await?;
         let (_, kids) = x.ask(15, &[u32_at(&tree, 8)]).await?; // the root's children, bottom to top
         let mut found = None;
-        for w in kids.chunks_exact(4).map(|c| u32_at(c, 0)) {
+        for w in kids.as_chunks::<4>().0.iter().map(|c| u32_at(c, 0)) {
             let Some((prop, data)) = x.ask(20, &[w, 68, 33, 0, 1]).await else { continue };
             if prop[1] == 32 && data.len() >= 4 && u32_at(&data, 0) == owner {
                 // GetWindowAttributes: map state 2 is shown.
@@ -427,10 +445,10 @@ async fn start_chrome(profile: &str, dir: &Path, display: u32) -> Result<(Child,
 /// restart or idle close. A new one is picked only if the saved one is taken.
 fn profile_port(dir: &Path) -> Result<u16> {
     let file = dir.join("bx-port");
-    if let Some(p) = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<u16>().ok()) {
-        if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
-            return Ok(p);
-        }
+    if let Some(p) = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<u16>().ok())
+        && std::net::TcpListener::bind(("127.0.0.1", p)).is_ok()
+    {
+        return Ok(p);
     }
     let p = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
     std::fs::write(&file, p.to_string())?;
@@ -463,11 +481,12 @@ pub const DETECT: &str = r#"(() => {
 })()"#;
 
 async fn wait_for(ready: impl Fn() -> bool, what: &str) -> Result<()> {
-    for _ in 0..100 {
+    // x11vnc's socket appears in ~30-45 ms: a fine poll saves most of a 100 ms step per handoff.
+    for _ in 0..1000 {
         if ready() {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     bail!("{what} did not appear in 10 s")
 }

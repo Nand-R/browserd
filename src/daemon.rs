@@ -97,6 +97,12 @@ fn handoff_ttl() -> Duration {
     Duration::from_secs(60 * env_num("BX_HANDOFF_MIN", 30))
 }
 
+/// How long a live viewer may stay silent (no message, not even a pong) before it stops holding
+/// agents. `BX_VIEWER_SILENT_S` exists for bench/handoff/run.sh, which would otherwise sleep it out.
+fn viewer_silence() -> Duration {
+    Duration::from_secs(env_num("BX_VIEWER_SILENT_S", 60).max(3))
+}
+
 pub async fn serve() -> Result<()> {
     let run_dir = run_dir();
     std::fs::create_dir_all(&run_dir)?;
@@ -136,7 +142,8 @@ pub async fn serve() -> Result<()> {
     tokio::spawn(reaper(app.clone()));
     tokio::select! {
         r = axum::serve(unix, control) => r?,
-        r = axum::serve(tcp, live) => r?,
+        // Live-view frames are many small writes: Nagle held them back for the viewer's delayed ACK.
+        r = axum::serve(axum::serve::ListenerExt::tap_io(tcp, |s| { let _ = s.set_nodelay(true); }), live) => r?,
         _ = tokio::signal::ctrl_c() => {},
         _ = sigterm() => {},
     }
@@ -244,24 +251,25 @@ async fn reaper(app: App) {
         for (name, s) in all_slots(&app) {
             let Ok(mut guard) = s.try_lock() else { continue }; // busy: launching, closing, in use
             let Some(live) = guard.as_mut() else { continue };
-            if let Some(h) = &mut live.handoff {
-                if h.state == HandoffState::Pending && h.created.elapsed() > handoff_ttl() {
-                    h.end(HandoffState::Expired);
-                    app.tokens.lock().unwrap().remove(&h.token);
-                    live.browser.stop_vnc();
-                }
+            if let Some(h) = &mut live.handoff
+                && h.state == HandoffState::Pending
+                && h.created.elapsed() > handoff_ttl()
+            {
+                h.end(HandoffState::Expired);
+                app.tokens.lock().unwrap().remove(&h.token);
+                live.browser.stop_vnc();
             }
             let dead = !live.browser.alive();
             if !dead && live.browser.cdp.pages().await.unwrap_or_default().iter().any(|p| p["attached"] == true) {
                 live.touched = Instant::now();
             }
             let pending = live.handoff.as_ref().is_some_and(|h| h.state == HandoffState::Pending);
-            if dead || (!pending && live.touched.elapsed() > idle) {
-                if let Some(live) = guard.take() {
-                    eprintln!("bx: closing {name} ({})", if dead { "exited" } else { "idle" });
-                    live.handoff.iter().for_each(|h| retire(&app, h));
-                    live.browser.close().await;
-                }
+            if (dead || (!pending && live.touched.elapsed() > idle))
+                && let Some(live) = guard.take()
+            {
+                eprintln!("bx: closing {name} ({})", if dead { "exited" } else { "idle" });
+                live.handoff.iter().for_each(|h| retire(&app, h));
+                live.browser.close().await;
             }
         }
     }
@@ -339,13 +347,12 @@ async fn ensure(app: &App, profile: &str) -> Result<Slot> {
     }
     let s = slot(app, profile);
     let mut guard = s.lock().await;
-    if let Some(live) = guard.as_mut() {
-        if !live.browser.alive() {
-            if let Some(dead) = guard.take() {
-                dead.handoff.iter().for_each(|h| retire(app, h));
-                dead.browser.close().await;
-            }
-        }
+    if let Some(live) = guard.as_mut()
+        && !live.browser.alive()
+        && let Some(dead) = guard.take()
+    {
+        dead.handoff.iter().for_each(|h| retire(app, h));
+        dead.browser.close().await;
     }
     if guard.is_none() {
         // Checked again under the slot lock: shutdown may have snapshotted the slots meanwhile.
@@ -597,6 +604,19 @@ async fn lineage(cdp: &crate::cdp::Cdp, pages: &[Value], root: &str) -> Vec<Stri
 
 async fn bring_front(cdp: &crate::cdp::Cdp, family: &[String], display: u32) -> Result<()> {
     let before = crate::browser::x_focus(display).await;
+    // Already in front: the keyboard is in a window whose title is that of the last of `family`
+    // and of no other tab. Activating changes nothing on X then, so the wait below can't end early.
+    // (Not the page's own focus: a covered popup can report it.)
+    let in_front = match (before, family.last()) {
+        (Some((top, owner)), Some(t)) if top == owner => match (crate::browser::x_name(display, top).await, cdp.pages().await) {
+            (Some(name), Ok(pages)) => {
+                let shows = |p: &&Value| p["title"].as_str().is_some_and(|s| !s.is_empty() && (name == s || name.starts_with(&format!("{s} - "))));
+                matches!(pages.iter().filter(shows).collect::<Vec<_>>()[..], [p] if p["targetId"] == t.as_str())
+            }
+            _ => false,
+        },
+        _ => false,
+    };
     for t in family {
         cdp.call("Target.activateTarget", json!({ "targetId": t }), None).await?;
     }
@@ -614,6 +634,7 @@ async fn bring_front(cdp: &crate::cdp::Cdp, family: &[String], display: u32) -> 
                 }
                 break;
             }
+            _ if in_front => break,
             _ => tokio::time::sleep(Duration::from_millis(30)).await,
         }
     }
@@ -843,9 +864,11 @@ async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant, wat
     let (mut tx, mut rx) = ws.split();
     let (mut vr, mut vw) = vnc.into_split();
     // A viewer that goes silent (a laptop asleep, a dropped network) would hold agents' clicks back
-    // until the deadline: pings every 20 s, and 60 s without a message (a pong counts) ends it.
+    // until the deadline: 60 s (`viewer_silence`) without a message ends it; a pong counts, and
+    // pings go out three times per window.
+    let silence = viewer_silence();
     let up = async {
-        while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_secs(60), rx.next()).await {
+        while let Ok(Some(Ok(m))) = tokio::time::timeout(silence, rx.next()).await {
             let data = match m {
                 Message::Binary(b) => b,
                 Message::Close(_) => break,
@@ -858,7 +881,7 @@ async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant, wat
     };
     let down = async {
         let mut buf = vec![0u8; 64 * 1024];
-        let mut ping = tokio::time::interval(Duration::from_secs(20));
+        let mut ping = tokio::time::interval(silence / 3);
         loop {
             let m = tokio::select! {
                 r = vr.read(&mut buf) => match r {
