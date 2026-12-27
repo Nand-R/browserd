@@ -193,7 +193,16 @@ async fn run() -> Result<()> {
             use std::io::Write;
             refuse_owned(&args)?;
             refuse_empty_ref(&args)?;
-            let out = run_ab(&[ab_base(&p.profile, &session).await?, args].concat()).await.context("agent-browser did not run")?;
+            let base = ab_base(&p.profile, &session).await?;
+            let mut out = run_ab(&[base.clone(), args.clone()].concat()).await.context("agent-browser did not run")?;
+            if !out.status.success() && is_tab_gone(&String::from_utf8_lossy(&[out.stdout.as_slice(), &out.stderr].concat())) {
+                // `open` replaces the page anyway, so a new tab loses nothing. Anything else may depend on
+                // that tab's state (a popup it had switched to), so the agent decides, told in bx's words.
+                if let Some((retry, url)) = reopen_in_new_tab(&args) {
+                    eprintln!("bx: your session's tab was gone (closed, or the browser restarted); opened {url} in a new tab");
+                    out = run_ab(&[base, retry].concat()).await.context("agent-browser did not run")?;
+                }
+            }
             let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
             let fix = |t: &str| in_bx_terms(t, &p.profile, &session);
             std::io::stdout().write_all(fix(&stdout).as_bytes())?;
@@ -432,6 +441,53 @@ pub async fn run_ab(args: &[String]) -> std::io::Result<std::process::Output> {
     }
 }
 
+/// agent-browser (0.45) failed because the session's pinned tab is gone (closed, or the browser restarted):
+/// `✗ tab_gone: bound tab is gone (…)`, or `"code":"tab_gone"` with `--json`.
+fn is_tab_gone(text: &str) -> bool {
+    text.lines().any(|l| l.trim_start().starts_with("✗ tab_gone:")) || text.replace(' ', "").contains(r#""code":"tab_gone""#)
+}
+
+/// agent-browser's global options that take a value (`--help`, 0.45), so their values aren't
+/// mistaken for the command word or the URL.
+const AB_VALUE_OPTS: [&str; 38] = [
+    "-d", "--depth", "-s", "--selector", "--profile", "--restore-save", "--restore-check-url", "--restore-check-text", "--restore-check-fn", "--session-name", "--state", "--headers",
+    "--session", "--namespace", "--executable-path", "--extension", "--init-script", "--enable", "--args", "--user-agent", "--proxy", "--proxy-bypass", "--ca-cert", "--hide-scrollbars",
+    "-p", "--provider", "--device", "--screenshot-dir", "--screenshot-quality", "--screenshot-format", "--input-mode", "--cdp", "--cdp-headers", "--color-scheme", "--download-path",
+    "--max-output", "--idle-timeout", "--engine",
+];
+
+/// Indexes of the positional arguments (the command word first), as agent-browser reads them:
+/// options and their values skipped, everything after `--` positional.
+fn positionals(args: &[String]) -> Vec<usize> {
+    let (mut out, mut i) = (vec![], 0);
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            out.extend(i + 1..args.len());
+            break;
+        }
+        if !a.starts_with('-') || a == "-" {
+            out.push(i);
+        } else if AB_VALUE_OPTS.contains(&a) {
+            i += 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// For `open|goto|navigate <url>`: the same command as `tab new <url>`, and the URL.
+fn reopen_in_new_tab(args: &[String]) -> Option<(Vec<String>, &str)> {
+    let pos = positionals(args);
+    let (&cmd, &url) = (pos.first()?, pos.get(1)?);
+    if !matches!(args[cmd].as_str(), "open" | "goto" | "navigate") {
+        return None;
+    }
+    let mut retry = args.to_vec();
+    retry.splice(cmd..=cmd, ["tab".into(), "new".into()]);
+    Some((retry, args[url].as_str()))
+}
+
 /// Agents `sleep` after `bx ab` (1,409 times, 1.7 h in three weeks of transcripts), though `open`
 /// and a click that loads a page return once it has loaded. Their shell runs the whole tool call as
 /// `bash -c <command>`, so the parent's command line shows the sleep: say what to do instead, once
@@ -539,6 +595,36 @@ fn parse_reply(path: &str, text: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // agent-browser 0.45.0 after `bx stop`, plain and `--json`.
+    const GONE: &str = "⚠ cdp: ws://127.0.0.1:44505/devtools/browser/7fae → ws://127.0.0.1:44291/devtools/browser/80f8 (--cdp), relaunched browser\n✗ tab_gone: bound tab is gone (target BAF39A708E8AFEE68C62CBCC0B7D0F57, last url https://example.com/). Run `agent-browser tab new <url>` to bind a new tab, or `agent-browser tab list` to pick an existing one\n";
+    const GONE_JSON: &str = r#"{"success":false,"data":{"lastUrl":"https://example.com/","targetId":"BAF39A708E8AFEE68C62CBCC0B7D0F57"},"error":"tab_gone: bound tab is gone (target BAF39A708E8AFEE68C62CBCC0B7D0F57, last url https://example.com/). Run `agent-browser tab new <url>` to bind a new tab, or `agent-browser tab list` to pick an existing one","code":"tab_gone"}"#;
+
+    fn args(s: &str) -> Vec<String> {
+        s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn tab_gone_is_detected_from_agent_browser_output() {
+        assert!(is_tab_gone(GONE) && is_tab_gone(GONE_JSON));
+        // A page or error that merely mentions it is not the error.
+        assert!(!is_tab_gone("✓ Example Domain\n  https://example.com/tab_gone\n"));
+        assert!(!is_tab_gone("✗ CDP connection failed: tab is not responding and did not recover after activation\n"));
+    }
+
+    #[test]
+    fn only_navigations_reopen_in_a_new_tab() {
+        let a = args("open https://example.com");
+        let (retry, url) = reopen_in_new_tab(&a).unwrap();
+        assert_eq!((retry, url), (args("tab new https://example.com"), "https://example.com"));
+        let a = args("--json --max-output 500 goto --headers {} example.com");
+        let (retry, url) = reopen_in_new_tab(&a).unwrap();
+        assert_eq!((retry, url), (args("--json --max-output 500 tab new --headers {} example.com"), "example.com"));
+        assert_eq!(reopen_in_new_tab(&args("navigate -- -odd")).map(|(_, u)| u), Some("-odd"));
+        for other in ["snapshot -i", "click @e3", "open", "--json get url", "tab list", "fill @e5 -- open"] {
+            assert!(reopen_in_new_tab(&args(other)).is_none(), "{other}");
+        }
+    }
 
     #[test]
     fn empty_refs_are_refused_but_values_are_not() {

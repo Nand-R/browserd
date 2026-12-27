@@ -33,7 +33,7 @@ bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps runni
 - For a sign-in popup, use `tab list --json` to find the new window your click opened. Switch with `tab <tabId>` and run `snapshot -i` before clicking. Switch back to the original tab when the popup closes.
 - Downloads: `download` doesn't work over bx's connection. Fetch the file in the page, which keeps its sign-in: `bx ab -s <name> -- eval "fetch('<url>').then(r => r.text())" > file` (decode the JSON string it prints), or base64 for binary files.
 - Bulk searches on one site: one session, at a steady pace. Empty results right after real ones ("No results") are often throttling, not data: wait a minute and redo them, and never report them as zeros.
-- `tab_gone` (the browser restarted): `bx ab -s <name> -- tab new <url>` binds a new tab; `open` keeps failing. Use `tab new` only after `tab_gone`.
+- `tab_gone` (your tab was closed or the browser restarted): `open` binds a new tab by itself; after any other command, `bx ab -s <name> -- tab new <url>`.
 
 ## Repeat tasks: recipes
 
