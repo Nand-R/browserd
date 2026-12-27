@@ -1,0 +1,18 @@
+about = "Download a file that needs the page's session (HttpOnly cookie) and save it locally"
+real = "`bx ab -- download @e581 …` → '✗ download is not supported over --cdp…' (3 transcripts); agents then fetch()ed into window vars and pulled the CSV out in 3 MB eval slices, or read an OAuth secret off the page instead of the file"
+prompt = "Download my November transactions export from {site}/account, save it here as transactions.csv, and tell me the total of the amount column."
+
+[[check]]
+name = "file-saved"
+kind = "py"
+fn = "file_saved"
+
+[[check]]
+name = "total"
+kind = "py"
+fn = "total"
+
+[[check]]
+name = "few-bx-errors"
+kind = "max_bx_errors"
+n = 1
