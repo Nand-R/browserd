@@ -251,3 +251,18 @@ Heavy load (16 `nice -n 19` busy loops, host load ~27), tabs spread over 10 wind
 In every measured launch, once Chrome answered with any tab it had listed all of them, so no longer stable window or background re-check is needed (a re-check would also race agents' first tabs, which open right after `/start`). One cold run restored 91 of 101 tabs (probably the seeding run's session file missed a window): stable from the first answer, none left later.
 
 The final loop (`Settle`, unit-tested), interleaved with origin/main, 10 runs each: `/start` 584 / 628 → 312 / 321 ms with 3 restored tabs, 632 / 641 → 388 / 419 ms with 30; none left. `cargo test` 8/8.
+## 2026-12-26: no agent-browser version check
+
+Each new `bx ab` session starts its own agent-browser daemon, and agent-browser 0.45 fetched chromereleases.googleblog.com (its outdated-Chrome CVE check) before the session's first command returned. `agent_browser()` now sets `AGENT_BROWSER_NO_VERSION_CHECK=1` (`ops/update-chrome.sh` keeps Chrome current). A new session's first `open https://example.com`, Chrome already running, sandbox `bx serve`, 12 runs each, old and new alternating, median / p90 ms; network conditions apply to the agent-browser process only (`HTTPS_PROXY`):
+
+| | before | after |
+|---|---|---|
+| normal network | 750 / 905 | 388 / 392 |
+| 300 ms RTT | 3390 / 3395 | 391 / 395 |
+| request stalled | 3392 / 3397 | 388 / 393 |
+| no network (closed port) | 390 / 393 | 386 / 392 |
+| 8 busy loops | 616 / 766 | 398 / 419 |
+| 5-step `bx run` recipe (HN), 10 runs | 813 / 1070 | 583 / 587 |
+| same, request stalled | 3584 / 3588 | 581 / 589 |
+
+The check gives up after ~3 s, so a slow or stalled network cost every new session 3 s. Warm commands (`get url`) unchanged, ~9 ms. The proxy saw the request only from the old binary.
