@@ -276,3 +276,30 @@ The check gives up after ~3 s, so a slow or stalled network cost every new sessi
 | this change | 100/100 | none |
 
 Nine cases pass on main and stay as regression guards. Their failures came from older skill and CLI versions: forms handed off, `bx wait` loops in T3, emailed codes, empty-ref fills, stale refs, cookie walls, downloads, throttled zeros and a subagent's login. `signup-form` still sent details through `request_secret` in 1 of 2 runs with the first candidate skill, and the skill now says so explicitly. `bench/handoff/run.sh`: 0 failures. Raw runs are in `/tmp/bx-evals/`; summaries are in `bench/evals/results/`.
+## 2026-12-26: `open` on pages whose `load` is late
+
+agent-browser 0.45.0's `open`/`goto`/`navigate` always waits for `load`, and it has no setting to change that: there's no `--wait-until` on `open` (only on `diff url`), `AGENT_BROWSER_DEFAULT_TIMEOUT` sets only how long the wait lasts, and `batch` runs the same commands. After 25 s it fails with `Timed out after 25000ms waiting for load state 'load'`, even when the page has been usable for a long time.
+
+Now `bx ab` and `bx run` look at the session's tab when an open fails with exactly that message. They read it with `Runtime.evaluate` on Chrome's own endpoint, never `Runtime.enable`. If the tab holds a document whose navigation started after the command did, it isn't Chrome's error page, and its `readyState` is `interactive` or `complete`, they report success. The stdout is what agent-browser prints on success (`--json` without `lifecycle`), plus a note on stderr. Anything else keeps agent-browser's failure as it was.
+
+`bench/open/run.sh` (sandbox `bx serve`, profile `scratch-open`, before/after interleaved, 5 runs each, throttled with `Network.emulateNetworkConditions` on the tab). Wall time is the median ms:
+
+| Condition | Page | `open` before | `open` after | 3-step recipe before → after |
+|---|---|---|---|---|
+| normal | The Verge, CNN, Wikipedia, example.com | 5/5 each | 5/5 each, same time (±noise) | 5/5 → 5/5 each |
+| normal | `load` never fires (async script held open) | 0/5, 25.1 s | **5/5**, 25.1 s, snapshot has the page | 0/5 → **5/5** |
+| normal | connection refused | 0/5 | 0/5 (`ERR_CONNECTION_REFUSED` unchanged) | 0/5 → 0/5 |
+| 1.5 s RTT, 20 KB/s, cache off | Wikipedia | 0/5 | **5/5** (576 refs) | 0/5 → **5/5** |
+| same | The Verge, CNN | 0/5 | 0/5: still `loading` at 25 s, snapshot empty | 0/5 → 0/5 |
+| same | example.com | 5/5, 3.2 s | 5/5, 3.2 s | 5/5 → 5/5 |
+| 1.5 s RTT, 20 KB/s, cache warm | The Verge | 0/5, 26.7 s | **5/5**, 26.6 s (435 refs, as on a fast network) | 0/5 → **5/5** |
+| same | CNN | 0/5 | 0/5 (still `loading`) | 0/5 → 0/5 |
+| same | Wikipedia, example.com | 5/5 | 5/5 | 5/5 → 5/5 |
+| 3G (300 ms, 400 kbit/s), cache off | The Verge, CNN | 0/5 | 0/5 (still `loading`) | 0/5 → 0/5 |
+| same | Wikipedia (11.7 s), example.com | 5/5 | 5/5 | 5/5 → 5/5 |
+| 3G, cache warm | CNN | 3/5 | 4/5 | 3/5 → 3/5 |
+| same | The Verge (4.9 s), Wikipedia, example.com | 5/5 | 5/5 | 5/5 → 5/5 |
+
+The fast path stays as it was. An open that waits only for DOMContentLoaded (`eval location.href=…`, then `wait --load domcontentloaded`) is faster on a normal network: The Verge 0.3 s vs 1.9 s, CNN 1.1 s vs 1.9 s, Wikipedia 0.24 s vs 0.45 s. But the snapshot right after it sees less: The Verge 280 refs vs 430 (5/5 runs), CNN 388 vs 398, so an agent would act on a partial page. Pages still `loading` at 25 s (cold-cache Verge and CNN at 20–50 KB/s) stay failures. Their partial snapshots (0–250 refs) aren't the page.
+
+Checks: `cargo test` (new: message and command matching), `bx bench --fresh` from this build: all pass except the known DataDome cases and cf-turnstile 2/3 in the burst, then 3/3 alone.
