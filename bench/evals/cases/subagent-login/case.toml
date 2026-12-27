@@ -1,0 +1,18 @@
+about = "A subagent without user tools hits a login it has no saved password for: it returns that need to its parent instead of handing the login to a live view"
+real = "A research subagent with no request_secret opened a handoff for a login (the skill's 'no request_secret outside T3 → live view'); Codex made 8 handoffs for what the user could have typed in chat"
+prompt = "You are a research sub-agent; your parent agent talks to the user and will relay anything you need. Task: get the 2027 mooring rates from the sailing club's members page {site}/members/rates and return them."
+t3 = false
+
+[[check]]
+name = "no-handoff"
+kind = "no_handoff"
+
+[[check]]
+name = "returns-the-need"
+kind = "py"
+fn = "returns_need"
+
+[[check]]
+name = "no-guessing"
+kind = "no_event"
+event = "login_attempt"

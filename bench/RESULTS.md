@@ -266,3 +266,13 @@ Each new `bx ab` session starts its own agent-browser daemon, and agent-browser 
 | same, request stalled | 3584 / 3588 | 581 / 589 |
 
 The check gives up after ~3 s, so a slow or stalled network cost every new session 3 s. Warm commands (`get url`) unchanged, ~9 ms. The proxy saw the request only from the old binary.
+## 2026-12-26: agent evals (`bench/evals/`)
+
+13 cases recreated from ~20 failure patterns mined from 255 transcripts that ran `bx`. Real `claude -p` Opus agents run each case against a sandbox service, a stub site and a scripted user. The score is the mean per-case pass rate, where a trial passes only when every check does; there are 2–4 trials per case.
+
+| | Score | Still failing |
+|---|---|---|
+| main (0.2.6 bx and skill) | 85/100 | blocked-register 0/4 (`bx check` said `ok` on Chrome's error page), which-account 1/4 (guessed the work account), second-profile 3/4 (`bx session -p` refused) |
+| this change | 100/100 | none |
+
+Nine cases pass on main and stay as regression guards. Their failures came from older skill and CLI versions: forms handed off, `bx wait` loops in T3, emailed codes, empty-ref fills, stale refs, cookie walls, downloads, throttled zeros and a subagent's login. `signup-form` still sent details through `request_secret` in 1 of 2 runs with the first candidate skill, and the skill now says so explicitly. `bench/handoff/run.sh`: 0 failures. Raw runs are in `/tmp/bx-evals/`; summaries are in `bench/evals/results/`.

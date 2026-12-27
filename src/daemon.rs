@@ -68,6 +68,9 @@ struct App {
     slots: Arc<StdMutex<HashMap<String, Slot>>>,
     /// Live-view token -> profile, so a live request never waits on other profiles' slots.
     tokens: Arc<StdMutex<HashMap<String, String>>>,
+    /// Handoff id -> profile, so `bx wait --id` and `--cancel` find the handoff whatever `-p` they
+    /// pass (agents dropped `-p` there, got `none` for a pending handoff and handed off again).
+    ids: Arc<StdMutex<HashMap<String, String>>>,
     /// Final state of handoffs that were replaced or whose browser closed, by id.
     ended: Arc<StdMutex<HashMap<String, &'static str>>>,
     run_dir: PathBuf,
@@ -114,7 +117,7 @@ pub async fn serve() -> Result<()> {
     let lock = std::fs::File::create(run_dir.join("bx.lock"))?;
     lock.try_lock().map_err(|_| anyhow!("bx serve is already running"))?;
 
-    let app = App { slots: Arc::default(), tokens: Arc::default(), ended: Arc::default(), run_dir: run_dir.clone(), closing: Arc::default() };
+    let app = App { slots: Arc::default(), tokens: Arc::default(), ids: Arc::default(), ended: Arc::default(), run_dir: run_dir.clone(), closing: Arc::default() };
     let control = Router::new()
         .route("/start", post(start))
         .route("/stop", post(stop))
@@ -571,6 +574,13 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
             let t = hex(24);
             app.tokens.lock().unwrap().insert(t.clone(), r.profile.clone());
             let id = hex(4); // the agent's handle; independent of the secret link token
+            {
+                let mut ids = app.ids.lock().unwrap();
+                if ids.len() > 500 {
+                    ids.clear();
+                }
+                ids.insert(id.clone(), r.profile.clone());
+            }
             let screen = Arc::new(StdMutex::new(crate::browser::x_focus(live.browser.display).await));
             live.handoff = Some(Handoff { id, token: t, reason: r.reason.clone(), target, created: Instant::now(), state: HandoffState::Pending, screen });
         }
@@ -676,12 +686,18 @@ fn find_tab(pages: &[Value], url: &str) -> Result<String> {
     }
 }
 
+/// The profile of the handoff `r.id` names, else the one asked for.
+fn profile_of(app: &App, r: &Req) -> String {
+    r.id.as_ref().and_then(|id| app.ids.lock().unwrap().get(id).cloned()).unwrap_or_else(|| r.profile.clone())
+}
+
 /// Cancels the agent's own pending handoff (by id) without starting a browser.
 async fn cancel(app: &App, r: &Req) -> Result<Value> {
-    valid(&r.profile)?;
     let id = r.id.as_deref().context("--cancel needs --id (the id `bx handoff` printed), so it never ends another agent's handoff")?;
-    let none = json!({ "profile": r.profile, "handoff": "none" });
-    let Some(s) = existing(app, &r.profile) else { return Ok(none) };
+    let profile = profile_of(app, r);
+    valid(&profile)?;
+    let none = json!({ "profile": profile, "handoff": "none" });
+    let Some(s) = existing(app, &profile) else { return Ok(none) };
     let mut g = s.lock().await;
     let Some(live) = g.as_mut() else { return Ok(none) };
     let Some(h) = live.handoff.as_mut().filter(|h| state_name(h) == "pending" && h.id == id) else {
@@ -690,13 +706,14 @@ async fn cancel(app: &App, r: &Req) -> Result<Value> {
     h.end(HandoffState::Cancelled);
     app.tokens.lock().unwrap().remove(&h.token);
     live.browser.stop_vnc();
-    Ok(json!({ "profile": r.profile, "handoff": "cancelled" }))
+    Ok(json!({ "profile": profile, "handoff": "cancelled" }))
 }
 
 /// Waits up to `timeout` s (default 100, so it fits an agent's tool-call limit) for the handoff
 /// to end: done, expired, cancelled, or none (no handoff, e.g. after a service restart).
 async fn wait(State(app): State<App>, Json(r): Json<Req>) -> Response {
-    if let Err(e) = valid(&r.profile) {
+    let profile = profile_of(&app, &r);
+    if let Err(e) = valid(&profile) {
         return reply(Err(e));
     }
     let until = Instant::now() + Duration::from_secs(if r.timeout == 0 { 100 } else { r.timeout.min(540) });
@@ -704,12 +721,12 @@ async fn wait(State(app): State<App>, Json(r): Json<Req>) -> Response {
     let scan = Duration::from_secs(10).min((until - Instant::now()) / 4);
     loop {
         let (state, target) = {
-            let s = existing(&app, &r.profile);
+            let s = existing(&app, &profile);
             let mut g = match &s {
                 // A launch or close can hold the lock for a while; the timeout still holds.
                 Some(s) => match tokio::time::timeout_at(until.into(), s.lock()).await {
                     Ok(g) => Some(g),
-                    Err(_) => return reply(Ok(json!({ "profile": r.profile, "handoff": "pending" }))),
+                    Err(_) => return reply(Ok(json!({ "profile": profile, "handoff": "pending" }))),
                 },
                 None => None,
             };
@@ -725,14 +742,14 @@ async fn wait(State(app): State<App>, Json(r): Json<Req>) -> Response {
             // Only the handoff's own tab: the agent needs its state, not other agents' URLs.
             let tab = match target {
                 // The whole scan, lock included, ends by the deadline (the scan task detaches cleanly).
-                Some(t) => tokio::time::timeout_at(until.into(), tabs(&app, &r.profile, Instant::now() + scan, Some(t)))
+                Some(t) => tokio::time::timeout_at(until.into(), tabs(&app, &profile, Instant::now() + scan, Some(t)))
                     .await
                     .ok()
                     .and_then(|r| r.ok())
                     .and_then(|v| v.get(0).cloned()),
                 None => None,
             };
-            return reply(Ok(json!({ "profile": r.profile, "handoff": state, "tab": tab })));
+            return reply(Ok(json!({ "profile": profile, "handoff": state, "tab": tab })));
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }

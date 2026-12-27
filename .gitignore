@@ -3,3 +3,4 @@ node_modules/
 bench/results/shots/
 bench/results/errors.log
 target/
+__pycache__/

@@ -488,9 +488,11 @@ async fn terminate(child: &mut Child) {
     let _ = child.kill().await;
 }
 
-/// What a page shows: "challenge" (a human/bot check), "blocked", or "ok". Text-based, so a page
+/// What a page shows: "error" (Chrome's own error page: the site didn't answer), "challenge" (a
+/// human/bot check), "blocked", or "ok". Text-based, so a page
 /// that merely mentions these phrases also reads as a challenge: confirm with a snapshot.
 pub const DETECT: &str = r#"(() => {
+  if (location.protocol === 'chrome-error:') return 'error';
   const t = document.title || '', b = (document.body && document.body.innerText) || '';
   if (/just a moment|even geduld|attention required|een moment/i.test(t) ||
       /verify you are human|controleer of u een mens|performing security verification|beveiligingsverificatie|i'm not a robot|ik ben geen robot|press (and|&) hold/i.test(b) ||
