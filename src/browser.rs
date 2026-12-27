@@ -108,18 +108,19 @@ impl Browser {
     }
 
     /// Tabs left by earlier sessions would reload under Nand's cookies and pile up: once session
-    /// restore settles, keep only one blank tab.
+    /// restore settles (`Settle`), keep only one blank tab. Polls every 25 ms, for at most ~2 s.
     async fn close_restored_tabs(&self) {
         let blank = |p: &serde_json::Value| matches!(p["url"].as_str(), Some("about:blank" | "chrome://newtab/" | "chrome://new-tab-page/"));
-        let mut pages = vec![];
-        for _ in 0..10 {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            let now = self.cdp.pages().await.unwrap_or_default();
-            let settled = now.len() == pages.len();
-            pages = now;
-            if settled {
+        let mut pages: Vec<serde_json::Value> = vec![];
+        let mut settle = Settle::default();
+        for _ in 0..80 {
+            let now = self.cdp.pages().await.ok();
+            let done = settle.poll(now.as_ref().map(Vec::len));
+            pages = now.unwrap_or(pages);
+            if done {
                 break;
             }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
         if pages.len() == 1 && blank(&pages[0]) {
             return;
@@ -135,10 +136,10 @@ impl Browser {
 
     /// Unix socket of an x11vnc on this display, started on first use.
     pub async fn vnc_socket(&mut self, run_dir: &Path) -> Result<PathBuf> {
-        if let Some((child, sock)) = &mut self.vnc {
-            if matches!(child.try_wait(), Ok(None)) {
-                return Ok(sock.clone());
-            }
+        if let Some((child, sock)) = &mut self.vnc
+            && matches!(child.try_wait(), Ok(None))
+        {
+            return Ok(sock.clone());
         }
         let sock = run_dir.join(format!("vnc-{}.sock", self.profile));
         let _ = std::fs::remove_file(&sock);
@@ -176,6 +177,26 @@ impl Browser {
             terminate(&mut self.chrome).await;
         }
         terminate(&mut self.xvfb).await;
+    }
+}
+
+/// When Chrome's session restore is done: the same tab count three polls in a row (~50 ms).
+/// Chrome's first answer already lists every restored tab (bench/RESULTS.md, 2026-12-26). An
+/// empty answer (restore hasn't run yet: a running Chrome always has a tab) or a failed one
+/// (`None`) never counts.
+#[derive(Default)]
+struct Settle {
+    count: usize,
+    same: u32,
+}
+
+impl Settle {
+    fn poll(&mut self, count: Option<usize>) -> bool {
+        match count {
+            Some(n) if n > 0 && n == self.count => self.same += 1,
+            _ => *self = Settle { count: count.unwrap_or(0), same: 0 },
+        }
+        self.same >= 2
     }
 }
 
@@ -260,6 +281,24 @@ pub async fn x_focus(display: u32) -> Option<(u32, u32)> {
     tokio::time::timeout(Duration::from_millis(300), ask).await.ok().flatten()
 }
 
+/// The title Chrome gave top-level `window` (`_NET_WM_NAME`, UTF-8; it sets no `WM_NAME`).
+pub async fn x_name(display: u32, window: u32) -> Option<String> {
+    let ask = async {
+        let mut x = X::open(display).await?;
+        let mut atom = async |name: &[u8]| {
+            // InternAtom: the name's length, then the name padded to 4 bytes.
+            let mut args = vec![name.len() as u32];
+            args.extend(name.chunks(4).map(|c| u32_at(&[c, &[0; 4][c.len()..]].concat(), 0)));
+            x.ask(16, &args).await.map(|(r, _)| u32_at(&r, 8))
+        };
+        let (prop, utf8) = (atom(b"_NET_WM_NAME").await?, atom(b"UTF8_STRING").await?);
+        let (head, data) = x.ask(20, &[window, prop, utf8, 0, 256]).await?; // GetProperty, up to 1 KiB
+        let len = (u32_at(&head, 16) as usize).min(data.len());
+        Some(String::from_utf8_lossy(&data[..len]).into_owned())
+    };
+    tokio::time::timeout(Duration::from_millis(300), ask).await.ok().flatten()
+}
+
 /// The topmost shown dialog of Chrome's own (file picker) that belongs to top-level window `owner`.
 pub async fn x_dialog_of(display: u32, owner: u32) -> Option<u32> {
     let ask = async {
@@ -267,7 +306,7 @@ pub async fn x_dialog_of(display: u32, owner: u32) -> Option<u32> {
         let (tree, _) = x.ask(15, &[owner]).await?;
         let (_, kids) = x.ask(15, &[u32_at(&tree, 8)]).await?; // the root's children, bottom to top
         let mut found = None;
-        for w in kids.chunks_exact(4).map(|c| u32_at(c, 0)) {
+        for w in kids.as_chunks::<4>().0.iter().map(|c| u32_at(c, 0)) {
             let Some((prop, data)) = x.ask(20, &[w, 68, 33, 0, 1]).await else { continue };
             if prop[1] == 32 && data.len() >= 4 && u32_at(&data, 0) == owner {
                 // GetWindowAttributes: map state 2 is shown.
@@ -427,10 +466,10 @@ async fn start_chrome(profile: &str, dir: &Path, display: u32) -> Result<(Child,
 /// restart or idle close. A new one is picked only if the saved one is taken.
 fn profile_port(dir: &Path) -> Result<u16> {
     let file = dir.join("bx-port");
-    if let Some(p) = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<u16>().ok()) {
-        if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
-            return Ok(p);
-        }
+    if let Some(p) = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<u16>().ok())
+        && std::net::TcpListener::bind(("127.0.0.1", p)).is_ok()
+    {
+        return Ok(p);
     }
     let p = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
     std::fs::write(&file, p.to_string())?;
@@ -449,9 +488,11 @@ async fn terminate(child: &mut Child) {
     let _ = child.kill().await;
 }
 
-/// What a page shows: "challenge" (a human/bot check), "blocked", or "ok". Text-based, so a page
+/// What a page shows: "error" (Chrome's own error page: the site didn't answer), "challenge" (a
+/// human/bot check), "blocked", or "ok". Text-based, so a page
 /// that merely mentions these phrases also reads as a challenge: confirm with a snapshot.
 pub const DETECT: &str = r#"(() => {
+  if (location.protocol === 'chrome-error:') return 'error';
   const t = document.title || '', b = (document.body && document.body.innerText) || '';
   if (/just a moment|even geduld|attention required|een moment/i.test(t) ||
       /verify you are human|controleer of u een mens|performing security verification|beveiligingsverificatie|i'm not a robot|ik ben geen robot|press (and|&) hold/i.test(b) ||
@@ -463,11 +504,12 @@ pub const DETECT: &str = r#"(() => {
 })()"#;
 
 async fn wait_for(ready: impl Fn() -> bool, what: &str) -> Result<()> {
-    for _ in 0..100 {
+    // x11vnc's socket appears in ~30-45 ms: a fine poll saves most of a 100 ms step per handoff.
+    for _ in 0..1000 {
         if ready() {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     bail!("{what} did not appear in 10 s")
 }
@@ -475,4 +517,30 @@ async fn wait_for(ready: impl Fn() -> bool, what: &str) -> Result<()> {
 pub fn set_mode(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settle;
+
+    fn settles_after(polls: &[Option<usize>]) -> Option<usize> {
+        let mut s = Settle::default();
+        polls.iter().position(|&p| s.poll(p))
+    }
+
+    #[test]
+    fn empty_or_failed_answers_never_settle() {
+        assert_eq!(settles_after(&[Some(0); 10]), None);
+        assert_eq!(settles_after(&[None; 10]), None);
+        assert_eq!(settles_after(&[None, Some(0), None, Some(0), None]), None);
+    }
+
+    #[test]
+    fn settles_on_three_equal_answers() {
+        assert_eq!(settles_after(&[Some(4), Some(4), Some(4)]), Some(2));
+        assert_eq!(settles_after(&[Some(0), None, Some(4), Some(4), Some(4)]), Some(4));
+        // A failed poll in between starts the count again.
+        assert_eq!(settles_after(&[Some(4), Some(4), None, Some(4), Some(4), Some(4)]), Some(5));
+        assert_eq!(settles_after(&[Some(1), Some(3), Some(3), Some(3)]), Some(3));
+    }
 }

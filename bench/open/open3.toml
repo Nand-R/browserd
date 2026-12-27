@@ -1,0 +1,18 @@
+about = "perf test: open a page, wait for its body, read the title"
+params = { url = "https://example.com" }
+
+[[step]]
+what = "the page"
+ab = ["open", "{{url}}"]
+
+[[step]]
+what = "its body is there"
+ab = ["wait", "body"]
+
+[[step]]
+what = "its title"
+ab = ["get", "title"]
+
+[extract]
+js = '[{ title: document.title, links: document.links.length }]'
+schema = { type = "object", required = ["title", "links"], properties = { title = { type = "string" }, links = { type = "integer" } } }

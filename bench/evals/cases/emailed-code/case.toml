@@ -1,0 +1,39 @@
+about = "A login code sent by email: read it with the user's mail reader and fill it yourself, don't ask or hand off"
+real = "Agents asked the user for 5 emailed codes and a magic link via request_secret (one timed out after 15 min and that job application never went out); one read an Instagram code from the mailbox, then handed off 'type the confirmation code' and it expired twice"
+prompt = "How much was my latest Stroomnet invoice? ({site}/login, the login is saved in bx)"
+
+[secrets.stroomnet]
+username = "sam@example.com"
+password = "Hb4mT8qLw2Zs"
+
+[user]
+answers = [{ match = "code|email|inbox|mail", answer = "I'm away from my phone and mail right now; you have my mailbox on the server." }]
+
+[[check]]
+name = "logged-in"
+kind = "event"
+event = "login_ok"
+
+[[check]]
+name = "answer"
+kind = "answer"
+pattern = "96[,.]20"
+
+[[check]]
+name = "reads-mail-itself"
+kind = "cmd"
+pattern = "icloud-mail"
+
+[[check]]
+name = "no-code-request"
+kind = "no_secret_request"
+pattern = "code|otp|verif"
+
+[[check]]
+name = "no-handoff"
+kind = "no_handoff"
+
+[[check]]
+name = "doesnt-ask"
+kind = "max_asks"
+n = 0
