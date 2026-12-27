@@ -192,6 +192,7 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
         let all = [base.as_slice(), &["--json".into()], args].concat();
         let started = crate::now_ms();
         let out = tokio::time::timeout(Duration::from_secs(90), crate::run_ab(&all)).await.context("agent-browser hung for 90 s")?.context("agent-browser did not run")?;
+        crate::touch(profile, session).await; // a run takes minutes: each step counts as use
         // An open whose page is parsed but still loading succeeds, as in `bx ab`.
         if crate::open_load_timeout(args, &out).is_some()
             && let Some(page) = crate::still_loading(profile, session, started).await

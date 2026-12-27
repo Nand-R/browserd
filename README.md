@@ -26,7 +26,7 @@ Measured here, not assumed ([bench/RESULTS.md](bench/RESULTS.md)). What decides 
 | Path | What |
 |---|---|
 | `src/browser.rs` | Launch: Xvfb (`-displayfd`) + Chrome flags + TZ, stable CDP port per profile, x11vnc for handoffs, the challenge detector |
-| `src/daemon.rs` | `bx serve`: control API on a 0600 unix socket, live view on 127.0.0.1:7651, idle reaper, handoffs (30 min TTL) |
+| `src/daemon.rs` | `bx serve`: control API on a 0600 unix socket, live view on 127.0.0.1:7651, idle reaper (browsers and sessions' tabs), handoffs (30 min TTL) |
 | `src/bench.rs` | `bx bench`: runs `sites/*.toml` through the same launch; signed-in cases run in the service's browser |
 | `src/recipe.rs` | `bx run`: replays a saved recipe (an agent's steps for a repeat task) and returns items checked against its JSON Schema; fails at the step the page no longer matches |
 | `src/secrets.rs` | `bx secret`, `bx totp`: 0600 TOML files in `~/.config/browserd/secrets` |
@@ -57,7 +57,7 @@ For later updates from a checkout, run `ops/install-local.sh` after testing. It 
 
 Needs: `Xvfb`, `x11vnc`, `novnc` (apt), Google Chrome unpacked in `~/.local/opt/chrome-versions/<ver>`, with `~/.local/opt/google-chrome` a symlink to the current one (or `BX_CHROME`). Browsers pick up a new Chrome when they next launch.
 
-Settings: env on the service, in a drop-in like `~/.config/systemd/user/browserd.service.d/*.conf`: `BX_TZ` (Europe/Amsterdam), `BX_MAX` (4 browsers), `BX_IDLE_MIN` (30), `BX_HANDOFF_MIN` (30), `BX_VIEWER_SILENT_S` (60, how long a silent live viewer holds agents), `BX_LIVE_PORT` (7651), `BX_LIVE_HTTPS_PORT` (8446), `BX_LIVE_URL`, `BX_LIVE_USER`, `BX_CHROME`, `BX_GPU` (`0` forces software WebGL).
+Settings: env on the service, in a drop-in like `~/.config/systemd/user/browserd.service.d/*.conf`: `BX_TZ` (Europe/Amsterdam), `BX_MAX` (4 browsers), `BX_IDLE_MIN` (30), `BX_SESSION_IDLE_MIN` (30; then a session's tab and its popups close, unless a handoff shows it or another session uses it), `BX_HANDOFF_MIN` (30), `BX_VIEWER_SILENT_S` (60, how long a silent live viewer holds agents), `BX_LIVE_PORT` (7651), `BX_LIVE_HTTPS_PORT` (8446), `BX_LIVE_URL`, `BX_LIVE_USER`, `BX_CHROME`, `BX_GPU` (`0` forces software WebGL).
 
 Data: profiles in `~/.local/share/browserd/profiles/<name>` (0700), Chrome logs in `…/browserd/logs`, bench rows in `…/browserd/bench.jsonl`, recipes in `…/browserd/recipes`, secrets in `~/.config/browserd/secrets` (0600).
 

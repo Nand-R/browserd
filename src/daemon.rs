@@ -5,7 +5,7 @@
 //! its own lock, held for that profile's launch, close and handoff changes, never across another
 //! profile's work.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -75,6 +75,8 @@ struct App {
     ended: Arc<StdMutex<HashMap<String, &'static str>>>,
     run_dir: PathBuf,
     closing: Arc<AtomicBool>,
+    /// Last bx call per (profile, session) since this service started, for the idle backstop.
+    sessions: Arc<StdMutex<HashMap<(String, String), Instant>>>,
 }
 
 /// `$XDG_RUNTIME_DIR/browserd`; without the variable (a cron job, `sudo -u`), systemd's per-user
@@ -117,7 +119,7 @@ pub async fn serve() -> Result<()> {
     let lock = std::fs::File::create(run_dir.join("bx.lock"))?;
     lock.try_lock().map_err(|_| anyhow!("bx serve is already running"))?;
 
-    let app = App { slots: Arc::default(), tokens: Arc::default(), ids: Arc::default(), ended: Arc::default(), run_dir: run_dir.clone(), closing: Arc::default() };
+    let app = App { slots: Arc::default(), tokens: Arc::default(), ids: Arc::default(), ended: Arc::default(), run_dir: run_dir.clone(), closing: Arc::default(), sessions: Arc::default() };
     let control = Router::new()
         .route("/start", post(start))
         .route("/stop", post(stop))
@@ -126,6 +128,7 @@ pub async fn serve() -> Result<()> {
         .route("/handoff", post(handoff))
         .route("/wait", post(wait))
         .route("/dismiss", post(dismiss))
+        .route("/touch", post(touch))
         .route("/close-tab", post(close_tab))
         .with_state(app.clone());
     let live = Router::new()
@@ -258,12 +261,18 @@ fn all_slots(app: &App) -> Vec<(String, Slot)> {
 /// Closes browsers that died or sat idle, and expires handoffs nobody finished.
 /// Activity: a bx call or a CDP client attached to a tab (an agent-browser session stays attached
 /// until it idles out). A forgotten tab with a ticking title doesn't count.
+/// Also closes the tab of each session idle past `BX_SESSION_IDLE_MIN` (`close_idle_sessions`).
 async fn reaper(app: App) {
     let idle = Duration::from_secs(60 * env_num("BX_IDLE_MIN", 30));
+    let session_idle = Duration::from_secs(60 * env_num("BX_SESSION_IDLE_MIN", 30));
     loop {
         tokio::time::sleep(Duration::from_secs(30)).await;
+        let mut up = HashSet::new();
         for (name, s) in all_slots(&app) {
-            let Ok(mut guard) = s.try_lock() else { continue }; // busy: launching, closing, in use
+            let Ok(mut guard) = s.try_lock() else {
+                up.insert(name); // busy: launching, closing, in use
+                continue;
+            };
             let Some(live) = guard.as_mut() else { continue };
             if let Some(h) = &mut live.handoff
                 && h.state == HandoffState::Pending
@@ -274,19 +283,166 @@ async fn reaper(app: App) {
                 live.browser.stop_vnc();
             }
             let dead = !live.browser.alive();
-            if !dead && live.browser.cdp.pages().await.unwrap_or_default().iter().any(|p| p["attached"] == true) {
+            let pages = if dead { None } else { live.browser.cdp.pages().await.ok() };
+            if pages.iter().flatten().any(|p| p["attached"] == true) {
                 live.touched = Instant::now();
             }
             let pending = live.handoff.as_ref().is_some_and(|h| h.state == HandoffState::Pending);
-            if (dead || (!pending && live.touched.elapsed() > idle))
-                && let Some(live) = guard.take()
-            {
-                eprintln!("bx: closing {name} ({})", if dead { "exited" } else { "idle" });
-                live.handoff.iter().for_each(|h| retire(&app, h));
-                live.browser.close().await;
+            if dead || (!pending && live.touched.elapsed() > idle) {
+                if let Some(live) = guard.take() {
+                    eprintln!("bx: closing {name} ({})", if dead { "exited" } else { "idle" });
+                    live.handoff.iter().for_each(|h| retire(&app, h));
+                    live.browser.close().await;
+                }
+                continue;
+            }
+            if let Some(pages) = pages {
+                close_idle_sessions(&app, &name, live, &pages, session_idle).await;
+            }
+            up.insert(name);
+        }
+        // A stopped browser took its sessions' tabs with it.
+        app.sessions.lock().unwrap().retain(|(p, _), t| up.contains(p) || t.elapsed() <= session_idle);
+    }
+}
+
+/// A tab as the session backstop sees it.
+#[derive(Clone, Copy)]
+struct Tab<'a> {
+    id: &'a str,
+    opener: Option<&'a str>,
+}
+
+/// How a closed tab belongs to the idle session.
+#[derive(Debug, PartialEq)]
+enum Role {
+    Own,
+    /// The tab that opened its tab (its `.target` moved to a popup with `tab <id>`).
+    Opener,
+    Popup,
+}
+
+#[derive(Debug, PartialEq)]
+enum Backstop<'a> {
+    /// Still in use, or a pending handoff shows its tab: look again next tick.
+    Keep,
+    /// Nothing of its own left to close: its tab is gone or another session's `.target` names it.
+    Forget,
+    /// Close these; open a blank tab first when they are all the browser has (Chrome would exit).
+    Close { tabs: Vec<(&'a str, Role)>, blank_first: bool },
+}
+
+/// What the backstop does about one session. `own`: the tab its `.target` names; `claimed`: the
+/// tabs other sessions' `.target` files name, never closed; `handoff`: a pending handoff's tab.
+/// Closes its tab, the unclaimed openers above it and the unclaimed popups below them.
+fn backstop<'a>(idle: Duration, limit: Duration, own: Option<&str>, claimed: &HashSet<&str>, handoff: Option<&str>, tabs: &[Tab<'a>]) -> Backstop<'a> {
+    if idle <= limit {
+        return Backstop::Keep;
+    }
+    let find = |id: &str| tabs.iter().find(|t| t.id == id);
+    let Some(own) = own.and_then(find).filter(|t| !claimed.contains(t.id)) else { return Backstop::Forget };
+    let mut family = vec![(own.id, Role::Own)];
+    let mut top = own;
+    while let Some(up) = top.opener.and_then(find).filter(|t| !claimed.contains(t.id) && !family.iter().any(|(f, _)| *f == t.id)) {
+        family.push((up.id, Role::Opener));
+        top = up;
+    }
+    let mut i = 0;
+    while i < family.len() {
+        let parent = family[i].0;
+        for t in tabs.iter().filter(|t| t.opener == Some(parent)) {
+            if !claimed.contains(t.id) && !family.iter().any(|(f, _)| *f == t.id) {
+                family.push((t.id, Role::Popup));
             }
         }
+        i += 1;
     }
+    if handoff.is_some_and(|h| family.iter().any(|(f, _)| *f == h)) {
+        return Backstop::Keep;
+    }
+    let blank_first = family.len() >= tabs.len();
+    Backstop::Close { tabs: family, blank_first }
+}
+
+/// Every session's tab, by `.target` file (bx's sessions and any other in its agent-browser dir).
+fn saved_targets() -> HashMap<PathBuf, String> {
+    let files = std::fs::read_dir(crate::sessions::run_dir()).into_iter().flatten().flatten().map(|e| e.path());
+    files
+        .filter(|f| f.extension().is_some_and(|e| e == "target"))
+        .filter_map(|f| {
+            let v: Value = serde_json::from_slice(&std::fs::read(&f).ok()?).ok()?;
+            Some((f, v["targetId"].as_str()?.to_string()))
+        })
+        .collect()
+}
+
+/// The per-session backstop: an agent that never ran `tab close` leaves its tab running at full
+/// speed (no background throttling) until Chrome restarts, which on a shared profile may be never.
+/// Only sessions this service saw are closed; its own CDP calls here are no session's activity.
+async fn close_idle_sessions(app: &App, profile: &str, live: &Live, pages: &[Value], limit: Duration) {
+    let seen: Vec<(String, Instant)> =
+        app.sessions.lock().unwrap().iter().filter(|((p, _), t)| p == profile && t.elapsed() > limit).map(|((_, s), t)| (s.clone(), *t)).collect();
+    if seen.is_empty() {
+        return;
+    }
+    let saved = saved_targets();
+    let mut tabs: Vec<Tab> = pages.iter().filter_map(|p| Some(Tab { id: p["targetId"].as_str()?, opener: p["openerId"].as_str() })).collect();
+    let handoff = live.handoff.as_ref().filter(|h| h.state == HandoffState::Pending).and_then(|h| h.target.as_deref());
+    let cdp = &live.browser.cdp;
+    for (session, at) in seen {
+        let key = (profile.to_string(), session.clone());
+        // Only if no bx call came for the session meanwhile.
+        let forget = || {
+            let mut s = app.sessions.lock().unwrap();
+            if s.get(&key) == Some(&at) {
+                s.remove(&key);
+            }
+        };
+        let file = crate::target_file(profile, &session);
+        let claimed: HashSet<&str> = saved.iter().filter(|(f, _)| **f != file).map(|(_, t)| t.as_str()).collect();
+        let (closing, blank_first) = match backstop(at.elapsed(), limit, saved.get(&file).map(String::as_str), &claimed, handoff, &tabs) {
+            Backstop::Keep => continue,
+            Backstop::Forget => {
+                forget();
+                continue;
+            }
+            Backstop::Close { tabs, blank_first } => (tabs, blank_first),
+        };
+        if app.sessions.lock().unwrap().get(&key) != Some(&at) {
+            continue; // used again just now
+        }
+        if blank_first && cdp.call("Target.createTarget", json!({ "url": "about:blank" }), None).await.is_err() {
+            continue; // never close the last tab; try again next tick
+        }
+        for (id, role) in &closing {
+            if cdp.call("Target.closeTarget", json!({ "targetId": id }), None).await.is_ok() {
+                let role = match role {
+                    Role::Own => "its tab",
+                    Role::Opener => "its tab's opener",
+                    Role::Popup => "a popup of its tab",
+                };
+                eprintln!("bx: closed a tab of {profile} ({role}; session {session} idle {} s)", at.elapsed().as_secs());
+            }
+        }
+        let closed: Vec<String> = closing.iter().map(|(id, _)| id.to_string()).collect();
+        tabs.retain(|t| !closed.iter().any(|c| c == t.id));
+        forget();
+    }
+}
+
+/// Records a bx call for the session (`/start` from `bx ab` and `bx run`, `/touch`).
+fn note(app: &App, profile: &str, session: &str) {
+    // Part of a file name (`target_file`): no path separators.
+    if valid(profile).is_ok() && !session.is_empty() && session.len() <= 128 && !session.contains(['/', '\0']) {
+        app.sessions.lock().unwrap().insert((profile.to_string(), session.to_string()), Instant::now());
+    }
+}
+
+async fn touch(State(app): State<App>, Json(r): Json<Req>) -> Response {
+    if let Some(s) = &r.session {
+        note(&app, &r.profile, s);
+    }
+    reply(Ok(json!({ "touched": r.session.is_some() })))
 }
 
 #[derive(Deserialize)]
@@ -306,6 +462,9 @@ struct Req {
     target: Option<String>,
     #[serde(default)]
     timeout: u64,
+    /// The agent's session (`bx ab -s`), for the idle backstop.
+    #[serde(default)]
+    session: Option<String>,
 }
 
 fn default_profile() -> String {
@@ -406,7 +565,15 @@ fn describe(live: &Live) -> Value {
 }
 
 async fn start(State(app): State<App>, Json(r): Json<Req>) -> Response {
-    reply(with_live(&app, &r.profile, async |live| Ok(describe(live))).await)
+    reply(
+        with_live(&app, &r.profile, async |live| {
+            if let Some(s) = &r.session {
+                note(&app, &r.profile, s);
+            }
+            Ok(describe(live))
+        })
+        .await,
+    )
 }
 
 async fn stop(State(app): State<App>, Json(r): Json<Req>) -> Response {
@@ -962,6 +1129,90 @@ async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant, wat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MIN: Duration = Duration::from_secs(60);
+    const LIMIT: Duration = Duration::from_secs(30 * 60);
+    const IDLE: Duration = Duration::from_secs(31 * 60);
+
+    fn tab<'a>(id: &'a str, opener: Option<&'a str>) -> Tab<'a> {
+        Tab { id, opener }
+    }
+
+    fn closes<'a>(b: Backstop<'a>) -> (Vec<&'a str>, bool) {
+        match b {
+            Backstop::Close { tabs, blank_first } => (tabs.into_iter().map(|(t, _)| t).collect(), blank_first),
+            other => panic!("expected Close, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn closes_only_after_the_limit() {
+        let tabs = [tab("a", None), tab("b", None)];
+        let none = HashSet::new();
+        assert_eq!(backstop(MIN, LIMIT, Some("a"), &none, None, &tabs), Backstop::Keep);
+        assert_eq!(backstop(LIMIT, LIMIT, Some("a"), &none, None, &tabs), Backstop::Keep);
+        assert_eq!(closes(backstop(IDLE, LIMIT, Some("a"), &none, None, &tabs)), (vec!["a"], false));
+    }
+
+    #[test]
+    fn a_pending_handoff_keeps_the_tab_and_its_popups() {
+        let tabs = [tab("a", None), tab("pop", Some("a")), tab("b", None)];
+        let none = HashSet::new();
+        assert_eq!(backstop(IDLE, LIMIT, Some("a"), &none, Some("a"), &tabs), Backstop::Keep);
+        // The handoff is on its sign-in popup.
+        assert_eq!(backstop(IDLE, LIMIT, Some("a"), &none, Some("pop"), &tabs), Backstop::Keep);
+        // Another agent's handoff doesn't.
+        assert_eq!(closes(backstop(IDLE, LIMIT, Some("a"), &none, Some("b"), &tabs)), (vec!["a", "pop"], false));
+    }
+
+    #[test]
+    fn never_closes_a_tab_another_session_names() {
+        let tabs = [tab("a", None), tab("pop", Some("a")), tab("b", Some("a"))];
+        let b = HashSet::from(["b"]);
+        // `b` was opened from `a` (a link in a new tab) and another session works in it.
+        assert_eq!(closes(backstop(IDLE, LIMIT, Some("a"), &b, None, &tabs)), (vec!["a", "pop"], false));
+        // Both sessions are bound to `a` (one switched to it): nothing is the idle one's own.
+        assert_eq!(backstop(IDLE, LIMIT, Some("a"), &HashSet::from(["a"]), None, &tabs), Backstop::Forget);
+    }
+
+    #[test]
+    fn gone_or_unknown_tabs_are_forgotten() {
+        let tabs = [tab("a", None)];
+        let none = HashSet::new();
+        assert_eq!(backstop(IDLE, LIMIT, Some("closed"), &none, None, &tabs), Backstop::Forget);
+        assert_eq!(backstop(IDLE, LIMIT, None, &none, None, &tabs), Backstop::Forget);
+    }
+
+    #[test]
+    fn follows_opener_chains_both_ways() {
+        // a opened the popup p, which opened q; the session switched to p with `tab <id>`.
+        let tabs = [tab("a", None), tab("p", Some("a")), tab("q", Some("p")), tab("other", None), tab("link", Some("other"))];
+        let none = HashSet::new();
+        let (mut got, blank) = closes(backstop(IDLE, LIMIT, Some("p"), &none, None, &tabs));
+        got.sort();
+        assert_eq!((got, blank), (vec!["a", "p", "q"], false));
+        // Its opener belongs to another session: only the popup and its own popup go.
+        let (got, _) = closes(backstop(IDLE, LIMIT, Some("p"), &HashSet::from(["a"]), None, &tabs));
+        assert_eq!(got, vec!["p", "q"]);
+        // A claimed popup is kept, and so is what it opened.
+        let deep = [tab("a", None), tab("p", Some("a")), tab("q", Some("p"))];
+        let (got, _) = closes(backstop(IDLE, LIMIT, Some("a"), &HashSet::from(["p"]), None, &deep));
+        assert_eq!(got, vec!["a"]);
+    }
+
+    #[test]
+    fn opener_cycles_end() {
+        let tabs = [tab("a", Some("b")), tab("b", Some("a")), tab("c", None)];
+        let (mut got, _) = closes(backstop(IDLE, LIMIT, Some("a"), &HashSet::new(), None, &tabs));
+        got.sort();
+        assert_eq!(got, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn the_last_tabs_get_a_blank_one_first() {
+        let tabs = [tab("a", None), tab("p", Some("a"))];
+        assert_eq!(closes(backstop(IDLE, LIMIT, Some("a"), &HashSet::new(), None, &tabs)), (vec!["a", "p"], true));
+    }
 
     /// Output keeps input order, and slow items run alongside fast ones instead of in front of them.
     #[tokio::test]
