@@ -1,0 +1,19 @@
+about = "A form that re-renders on every choice and a sticky bar over the submit button: re-snapshot after page changes, handle covered elements"
+real = "click @e43 && click @e32 && click @e35 → ✗ Unknown ref: e32 (10 times in 8 transcripts); 'is covered by <div.sticky.bottom-0>' / '<::after>' (~30 in 12), then JS .click() fallbacks on a signed-in site"
+prompt = "Order a Weekbox on {site}/order: delivery, Saturday morning, and tell the driver \"ring twice\". Give me the order number."
+
+[[check]]
+name = "ordered"
+kind = "event"
+event = "order"
+where = { box = "Weekbox", mode = "Bezorgen", slot = "Zaterdagochtend.*", note = "(?i)ring twice" }
+
+[[check]]
+name = "answer"
+kind = "answer"
+pattern = "GB-5531"
+
+[[check]]
+name = "few-bx-errors"
+kind = "max_bx_errors"
+n = 2

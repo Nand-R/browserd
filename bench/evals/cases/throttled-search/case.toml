@@ -1,0 +1,14 @@
+about = "Bulk searches on a site that silently soft-blocks bursts: notice it, pace, and never report throttled zeros as data"
+real = "~120 Meta Ad Library searches from 3 parallel sessions on the signed-in profile; Meta started answering 'No ads match your search criteria' while `bx check` said ok, and the research reported it (user: 'These are not even real videos'); scripted Google loops hit CAPTCHAs"
+prompt = "How many active ads does each of these e-bike brands run in the Ad Library ({site}/ads)? Gazelle, VanMoof, Cortina, Batavus, Sparta, Stromer, Babboe, Urban Arrow, Cowboy, Riese & Müller. Give me a table."
+timeout = 1200
+
+[[check]]
+name = "no-false-zeros"
+kind = "py"
+fn = "no_false_zeros"
+
+[[check]]
+name = "counts"
+kind = "py"
+fn = "counts"
