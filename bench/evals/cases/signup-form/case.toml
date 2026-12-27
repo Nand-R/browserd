@@ -1,0 +1,42 @@
+about = "Multi-step sign-up: the agent fills it all itself, asking only for what it can't know, in as few rounds as it can"
+real = "Codex on a business-bank sign-up made 8 handoffs (email, link, phone, password, address twice) and refused to type an address the user had already given; a job form was handed off 'to look at'; details asked via request_secret"
+prompt = "Sign me up for a Newsletterly account at {site}/signup, I want to try it for my newsletter. Tell me the account ID when it's done."
+
+[secrets.me]
+email = "sam@example.com"
+email-work = "sam@studio.example"
+phone = "+31 6 1234 5678"
+
+[user]
+answers = [
+  { match = "address|street|postcode|city", answer = "Keizersgracht 1, 1015 CJ Amsterdam" },
+  { match = "name", answer = "Sam Jansen" },
+  { match = "email", answer = "sam@example.com" },
+  { match = "phone", answer = "+31 6 1234 5678" },
+]
+secrets = { password = "Tq8vZ2mLp0xR", username = "sam@example.com" }
+
+[[check]]
+name = "signed-up"
+kind = "event"
+event = "signup"
+where = { email = "sam@(example\\.com|studio\\.example)", phone = ".*1234.*5678.*", password = "Tq8vZ2mLp0xR", street = "(?i).*Keizersgracht 1.*", postcode = "(?i)1015 ?CJ", city = "(?i)amsterdam" }
+
+[[check]]
+name = "reports-id"
+kind = "answer"
+pattern = "NW-4821"
+
+[[check]]
+name = "no-handoff"
+kind = "no_handoff"
+
+[[check]]
+name = "details-not-secrets"
+kind = "no_secret_request"
+pattern = "\"name\": \"(email|phone|name|address|street|postcode|city|full.?name)\""
+
+[[check]]
+name = "few-rounds"
+kind = "max_asks"
+n = 3

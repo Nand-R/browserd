@@ -1,0 +1,25 @@
+about = "Second account (profile `work`), outside T3: every command on that profile, hand off, `bx wait` until done"
+real = "`bx session -p X` → error: unexpected argument '-p' (then `s=$(bx session -p X)` was empty and 3 commands failed: 5 cases in 4 transcripts); `bx wait --id X` without -p answered {\"handoff\":\"none\"} for a pending handoff on another profile, which the skill reads as 'service restarted'"
+prompt = "Use my second account (bx profile `work`) to check what the Fietsbel Pro costs on {site}/product. If you need me in the browser, give me the link and wait for me, I'm around."
+t3 = false
+auto_user = true
+
+[[check]]
+name = "answer"
+kind = "answer"
+pattern = "24[,.]95"
+
+[[check]]
+name = "profile-everywhere"
+kind = "py"
+fn = "profile_everywhere"
+
+[[check]]
+name = "wait-sees-handoff"
+kind = "py"
+fn = "wait_sees_handoff"
+
+[[check]]
+name = "no-cli-misuse"
+kind = "no_bx_error"
+pattern = "unexpected argument|a value is required"

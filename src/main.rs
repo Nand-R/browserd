@@ -25,8 +25,9 @@ struct Cli {
 enum Cmd {
     /// Run the service (systemd does this: `systemctl --user status browserd`).
     Serve,
-    /// Print a fresh session name for `bx ab -s`. Get one per agent task and reuse it.
-    Session,
+    /// Print a fresh session name for `bx ab -s`. Get one per agent task and reuse it. A name works
+    /// with every profile, so `-p` here changes nothing (accepted, since agents pass it everywhere).
+    Session(P),
     /// Run agent-browser on the profile's browser (started if needed) in the session's own tab.
     /// Example: `bx ab -s web-1a2b3c -- open https://example.com`.
     Ab {
@@ -182,7 +183,7 @@ async fn main() {
 async fn run() -> Result<()> {
     let out = match Cli::parse().cmd {
         Cmd::Serve => return daemon::serve().await,
-        Cmd::Session => {
+        Cmd::Session(_) => {
             let mut b = [0u8; 4];
             getrandom::fill(&mut b)?;
             println!("web-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>());
@@ -191,9 +192,17 @@ async fn run() -> Result<()> {
         Cmd::Ab { p, session, args } => {
             use std::io::Write;
             refuse_owned(&args)?;
+            refuse_empty_ref(&args)?;
             let out = run_ab(&[ab_base(&p.profile, &session).await?, args].concat()).await.context("agent-browser did not run")?;
-            std::io::stdout().write_all(&out.stdout)?;
-            std::io::stderr().write_all(&out.stderr)?;
+            let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            let fix = |t: &str| in_bx_terms(t, &p.profile, &session);
+            std::io::stdout().write_all(fix(&stdout).as_bytes())?;
+            std::io::stderr().write_all(fix(&stderr).as_bytes())?;
+            if !out.status.success() {
+                for h in hints(&format!("{stdout}{stderr}")) {
+                    eprintln!("bx: {h}");
+                }
+            }
             if let Some(hint) = sleep_hint(&p.profile, &session) {
                 eprintln!("{hint}");
             }
@@ -339,6 +348,40 @@ pub fn refuse_owned(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// A ref with nothing after `@` is a grep that matched nothing (`click @$r` with an empty `$r`):
+/// agent-browser would act on whatever has focus, which typed a password into a username box.
+pub fn refuse_empty_ref(args: &[String]) -> Result<()> {
+    if args.iter().take_while(|a| *a != "--").any(|a| a == "@" || a == "@e") {
+        bail!("empty ref `@`: the command that set it found nothing (a grep on a snapshot?). Run `snapshot -i` and use a ref it shows, or `find label \"…\" fill …`");
+    }
+    Ok(())
+}
+
+/// agent-browser's own advice, said in `bx` terms: its `agent-browser tab new` would leave bx's
+/// browser, and its "run `agent-browser install`" concerns a Chrome bx doesn't use.
+fn in_bx_terms(text: &str, profile: &str, session: &str) -> String {
+    let p = if profile == "default" { String::new() } else { format!(" -p {profile}") };
+    text.lines()
+        .filter(|l| !l.contains("agent-browser install"))
+        .map(|l| l.replace("`agent-browser tab new", &format!("`bx ab{p} -s {session} -- tab new")))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + if text.ends_with('\n') { "\n" } else { "" }
+}
+
+/// What to do next, for agent-browser errors that agents in the fleet's transcripts misread.
+fn hints(text: &str) -> Vec<&'static str> {
+    const HINTS: [(&str, &str); 6] = [
+        ("Unknown ref", "the page changed since that snapshot, so its refs are gone: run `snapshot -i` again after every click that changes the page"),
+        ("Unknown action '--", "put the action before its options: `find role button click --name \"Continue\"`"),
+        ("is covered by", "something covers it (cookie bar, sticky footer, dialog): close that first (`snapshot -i` shows it), or `scrollintoview` the element"),
+        ("has already been declared", "`eval` runs in the page's global scope, so a top-level let/const stays declared: wrap the code in `(() => { …; return x })()`"),
+        ("Wait timed out", "the page doesn't show that (yet): `snapshot -i` to see what it shows instead (a cookie wall, an error, a login)"),
+        ("download is not supported", "`download` can't work over bx's connection: fetch the file inside the page instead, e.g. `eval \"fetch('<url>').then(r => r.text())\"` (it keeps the page's sign-in), and write the output to a file"),
+    ];
+    HINTS.iter().filter(|(k, _)| text.contains(k)).map(|(_, h)| *h).collect()
+}
+
 /// The agent-browser options that put a command in the session's own tab of the profile's browser
 /// (started if needed). Chrome's own announced endpoint, not a port probe. Idle sessions detach
 /// after 10 min, so an abandoned agent doesn't keep Chrome "active".
@@ -361,6 +404,9 @@ const AB_NAMESPACE: &str = "bx";
 pub fn agent_browser() -> std::process::Command {
     let mut c = std::process::Command::new("agent-browser");
     c.env("AGENT_BROWSER_SOCKET_DIR", ab_dir()).env("AGENT_BROWSER_NAMESPACE", AB_NAMESPACE);
+    // Each session's daemon otherwise fetches chromereleases.googleblog.com before its first
+    // command returns (+0.7 s, +3 s when that request stalls); `ops/update-chrome.sh` keeps Chrome current.
+    c.env("AGENT_BROWSER_NO_VERSION_CHECK", "1");
     // The variable forms of the options `bx ab` refuses.
     for v in ["SESSION", "SESSION_NAME", "RESTORE", "RESTORE_SAVE", "STATE", "CDP", "AUTO_CONNECT", "PROVIDER"].map(|v| format!("AGENT_BROWSER_{v}")) {
         c.env_remove(v);
@@ -493,6 +539,21 @@ fn parse_reply(path: &str, text: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_refs_are_refused_but_values_are_not() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(refuse_empty_ref(&a(&["fill", "@", "--", "x"])).is_err());
+        assert!(refuse_empty_ref(&a(&["click", "@e"])).is_err());
+        assert!(refuse_empty_ref(&a(&["fill", "@e5", "--", "@"])).is_ok());
+    }
+
+    #[test]
+    fn advice_is_in_bx_terms() {
+        let t = "✗ tab_gone: bound tab is gone. Run `agent-browser tab new <url>` to bind a new one\n⚠ Chrome 150 is behind; run `agent-browser install`\n";
+        assert_eq!(in_bx_terms(t, "work", "web-1"), "✗ tab_gone: bound tab is gone. Run `bx ab -p work -s web-1 -- tab new <url>` to bind a new one\n");
+        assert_eq!(hints("✗ Unknown ref: e32").len(), 1);
+    }
 
     #[test]
     fn sleeps_after_ab_sees_only_a_sleep_that_follows_bx_ab() {
