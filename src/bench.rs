@@ -148,15 +148,18 @@ async fn drive(cdp: &Cdp, agent_ws: &str, case: &Case) -> Result<(String, f64, S
     Ok((state, t0.elapsed().as_secs_f64(), chrome))
 }
 
-/// Polls `probe` once a second for up to 45 s, until it says `pass`. A probe that ends in an error
-/// reports it (`error: …`), so a run that measured nothing never looks like a site failure.
+/// Probes at once, then every 250 ms for up to 45 s, until it says `pass` (a 1 s poll that slept
+/// first added ~1 s to every run's time). A probe that ends in an error reports it (`error: …`), so
+/// a run that measured nothing never looks like a site failure.
 async fn poll<F: Future<Output = Result<String>>>(mut probe: impl FnMut() -> F) -> String {
-    let (t0, mut state) = (Instant::now(), "wait".to_string());
-    while t0.elapsed() < Duration::from_secs(45) && state != "pass" {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        state = probe().await.unwrap_or_else(|e| format!("error: {e:#}"));
+    let t0 = Instant::now();
+    loop {
+        let state = probe().await.unwrap_or_else(|e| format!("error: {e:#}"));
+        if state == "pass" || t0.elapsed() >= Duration::from_secs(45) {
+            return state;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    state
 }
 
 /// The case as an agent meets it: `bx ab`'s agent-browser, through the relay (a window of its own).
