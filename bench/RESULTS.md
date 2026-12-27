@@ -219,3 +219,35 @@ Sandbox `bx serve` (as `bench/handoff/run.sh`), 12 runs per cell, ms median / p9
 | 50 + 8 hung, 16 busy cores | 20.1 s | 3.61 s | 17 → 0 |
 
 `bx wait` (one tab) unchanged: same times and answers on a pending, cancelled and hung-tab handoff. `bench/handoff/run.sh` 0 failures; `bx bench --fresh` all 3/3 but the known DataDome cases (cf-antibot 2/3 in the burst, then 3/3 alone).
+## 2026-12-26: launch waits ~50 ms, not ~400 ms, for session restore
+
+`close_restored_tabs` slept 200 ms before each `Target.getTargets` and needed two equal answers, so every launch paid ≥ 400 ms. Chrome's first answer (25-270 ms after connecting) already listed every restored tab in all 23 instrumented launches (3, 30 and 10-window profiles, idle and under load). It now polls every 25 ms and settles on three equal, non-empty answers (bounded at ~2 s); a failed poll counts as not settled.
+
+Sandbox `bx serve` per run (own HOME and runtime dir), old and new binaries alternating run by run, 12 runs each, host shared with other agents (load 15-30 on 16 cores). Restored tabs = `example.org/?seed=N` tabs left when the profile was stopped; load = 8 `nice -n 19` busy loops.
+
+| case | `/start` median / p90, before → after | cold `bx ab open https://example.com` median / p90, before → after |
+|---|---|---|
+| fresh profile | 716 / 748 → 448 / 505 ms | 1293 / 1645 → 1172 / 1367 ms |
+| 3 restored tabs | 577 / 595 → 308 / 357 ms | 1561 / 1727 → 1261 / 1337 ms |
+| 30 restored tabs | 632 / 678 → 386 / 493 ms | 1306 / 1682 → 1042 / 1191 ms |
+| 3 tabs, CPU load | 669 / 887 → 409 / 491 ms | 1685 / 1923 → 1466 / 1556 ms |
+| 30 tabs, CPU load | 776 / 872 → 552 / 706 ms | 1689 / 1801 → 1516 / 1586 ms |
+
+Restored tabs still open 3 s after the launch: 0 in all 440 measured launches (this run and an earlier non-interleaved one), both binaries. `bx stop` right after `bx start`, and during a launch: 5/5 each, no Chrome left on the profile, relaunch clean. Ten restored tabs each in its own window (what agents leave, one window per tab), 3 runs: the first answer came at ~260 ms and already listed all 11 tabs; none left.
+
+Checks: `cargo test` 6/6; `bx bench --fresh` (3 runs): every case 3/3 except the known DataDome failures allegro, g2, tripadvisor 0/3 (leboncoin 3/3).
+
+The old loop also had a bug: `pages` started empty, so a first answer of 0 tabs (or a failed `getTargets`, which `unwrap_or_default` turned into 0) counted as settled, and every restored tab stayed open. With the first poll forced to fail (an injected-fault build of each): old 3 restored tabs left per launch, 3/3 launches (they pile up: 3, 6, 9); new 0 left, also with five failed polls in a row. A natural 0-tab first answer did happen once under a cold page cache (below).
+
+Heavy load (16 `nice -n 19` busy loops, host load ~27), tabs spread over 10 windows, local HTTP server, 20 launches each. "Cold disk": profile evicted from the page cache before each launch plus a direct-I/O writer on the same disk.
+
+| case | launches | restored tabs left right after / at +3 s | first non-empty answer partial | first answer median / max | `/start` median / p90 |
+|---|---|---|---|---|---|
+| new, 30 tabs | 20 | 0 / 0 | 0 | 476 / 803 ms | 1774 / 2170 ms |
+| new, 100 tabs | 20 | 0 / 0 | 0 | 582 / 766 ms | 2991 / 3542 ms |
+| new, 100 tabs, cold disk | 20 | 0 / 0 | 0 (one first answer was 0 tabs, at 3 ms) | 660 / 896 ms | 3504 / 4172 ms |
+| old, 100 tabs | 20 | 2 / 0 (closes still pending) | - | - | 3182 / 3711 ms |
+
+In every measured launch, once Chrome answered with any tab it had listed all of them, so no longer stable window or background re-check is needed (a re-check would also race agents' first tabs, which open right after `/start`). One cold run restored 91 of 101 tabs (probably the seeding run's session file missed a window): stable from the first answer, none left later.
+
+The final loop (`Settle`, unit-tested), interleaved with origin/main, 10 runs each: `/start` 584 / 628 → 312 / 321 ms with 3 restored tabs, 632 / 641 → 388 / 419 ms with 30; none left. `cargo test` 8/8.

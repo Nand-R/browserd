@@ -108,18 +108,19 @@ impl Browser {
     }
 
     /// Tabs left by earlier sessions would reload under Nand's cookies and pile up: once session
-    /// restore settles, keep only one blank tab.
+    /// restore settles (`Settle`), keep only one blank tab. Polls every 25 ms, for at most ~2 s.
     async fn close_restored_tabs(&self) {
         let blank = |p: &serde_json::Value| matches!(p["url"].as_str(), Some("about:blank" | "chrome://newtab/" | "chrome://new-tab-page/"));
-        let mut pages = vec![];
-        for _ in 0..10 {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            let now = self.cdp.pages().await.unwrap_or_default();
-            let settled = now.len() == pages.len();
-            pages = now;
-            if settled {
+        let mut pages: Vec<serde_json::Value> = vec![];
+        let mut settle = Settle::default();
+        for _ in 0..80 {
+            let now = self.cdp.pages().await.ok();
+            let done = settle.poll(now.as_ref().map(Vec::len));
+            pages = now.unwrap_or(pages);
+            if done {
                 break;
             }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
         if pages.len() == 1 && blank(&pages[0]) {
             return;
@@ -176,6 +177,26 @@ impl Browser {
             terminate(&mut self.chrome).await;
         }
         terminate(&mut self.xvfb).await;
+    }
+}
+
+/// When Chrome's session restore is done: the same tab count three polls in a row (~50 ms).
+/// Chrome's first answer already lists every restored tab (bench/RESULTS.md, 2026-12-26). An
+/// empty answer (restore hasn't run yet: a running Chrome always has a tab) or a failed one
+/// (`None`) never counts.
+#[derive(Default)]
+struct Settle {
+    count: usize,
+    same: u32,
+}
+
+impl Settle {
+    fn poll(&mut self, count: Option<usize>) -> bool {
+        match count {
+            Some(n) if n > 0 && n == self.count => self.same += 1,
+            _ => *self = Settle { count: count.unwrap_or(0), same: 0 },
+        }
+        self.same >= 2
     }
 }
 
@@ -494,4 +515,30 @@ async fn wait_for(ready: impl Fn() -> bool, what: &str) -> Result<()> {
 pub fn set_mode(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settle;
+
+    fn settles_after(polls: &[Option<usize>]) -> Option<usize> {
+        let mut s = Settle::default();
+        polls.iter().position(|&p| s.poll(p))
+    }
+
+    #[test]
+    fn empty_or_failed_answers_never_settle() {
+        assert_eq!(settles_after(&[Some(0); 10]), None);
+        assert_eq!(settles_after(&[None; 10]), None);
+        assert_eq!(settles_after(&[None, Some(0), None, Some(0), None]), None);
+    }
+
+    #[test]
+    fn settles_on_three_equal_answers() {
+        assert_eq!(settles_after(&[Some(4), Some(4), Some(4)]), Some(2));
+        assert_eq!(settles_after(&[Some(0), None, Some(4), Some(4), Some(4)]), Some(4));
+        // A failed poll in between starts the count again.
+        assert_eq!(settles_after(&[Some(4), Some(4), None, Some(4), Some(4), Some(4)]), Some(5));
+        assert_eq!(settles_after(&[Some(1), Some(3), Some(3), Some(3)]), Some(3));
+    }
 }
