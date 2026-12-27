@@ -189,3 +189,17 @@ The live view's TCP listener left Nagle on, so the small writes of each framebuf
 | spinner, 10 Mbit / 20 ms | 5 | 13.2 fps | 20.6 fps |
 
 First frame is unchanged (spinner 251 vs 256 ms, static 225 vs 220 ms). The full-screen spread is wide under the host's load (after: 3.6–23 fps). Links were emulated with a userspace delay and rate-cap proxy. A viewer SIGKILLed mid-stream releases agents' commands within 0.05–0.5 s on both binaries (the closed socket ends the bridge, with no wait for the 60 s silence timeout), and a new viewer connects and streams. The WebSocket↔x11vnc bridge has no buffering to fix: unix sockets have no Nagle, reads go out as one message each, and `send` flushes.
+## 2026-12-26: `bring_front` returns at once when the tab is already in front
+
+`bring_front` (`bx dismiss`, a first `bx handoff`) polled X up to 10 × 30 ms for the keyboard to move. When the agent's window already had it, nothing moved and every call slept the full ~313 ms. It now checks first: the window holding the keyboard is a top-level window (no dialog) whose `_NET_WM_NAME` is the last family tab's title, and no other tab has that title. Then it still activates the tabs but skips the wait. Duplicate or empty titles fall back to the old wait (measured: 328 ms, unchanged). A popup that only reports focus from the page side no longer matters, since the check reads X. The x11vnc socket poll went from 100 ms to 10 ms steps. The socket appears after ~30-45 ms.
+
+Sandbox `bx serve` (as `bench/handoff/run.sh`), 12 runs per cell, ms median / p90. Every run checked that each Escape reached the agent's page (36/36):
+
+| | before | after |
+|---|---|---|
+| `bx dismiss`, tab in front | 325 / 329 | 10 / 11 |
+| `bx dismiss`, covered by another agent's tab | 10 / 47 | 12 / 41 |
+| first `bx handoff` | 428 / 435 | 44 / 45 |
+| repeat `bx handoff` | 10 / 14 | 10 / 13 |
+
+8 nice busy loops (16 cores, host load avg 13-21 from other users), before and after interleaved: dismiss in front 349-384 → 12-20, first handoff 446-456 → 49-68. With 24 tabs in their own windows: dismiss in front 331-385 → 15-22, first handoff 432-439 → 61-73. Covered and repeat calls didn't change beyond noise. `bench/handoff/run.sh` 0 failures.
