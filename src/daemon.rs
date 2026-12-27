@@ -97,6 +97,12 @@ fn handoff_ttl() -> Duration {
     Duration::from_secs(60 * env_num("BX_HANDOFF_MIN", 30))
 }
 
+/// How long a live viewer may stay silent (no message, not even a pong) before it stops holding
+/// agents. `BX_VIEWER_SILENT_S` exists for bench/handoff/run.sh, which would otherwise sleep it out.
+fn viewer_silence() -> Duration {
+    Duration::from_secs(env_num("BX_VIEWER_SILENT_S", 60).max(3))
+}
+
 pub async fn serve() -> Result<()> {
     let run_dir = run_dir();
     std::fs::create_dir_all(&run_dir)?;
@@ -828,9 +834,11 @@ async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant, wat
     let (mut tx, mut rx) = ws.split();
     let (mut vr, mut vw) = vnc.into_split();
     // A viewer that goes silent (a laptop asleep, a dropped network) would hold agents' clicks back
-    // until the deadline: pings every 20 s, and 60 s without a message (a pong counts) ends it.
+    // until the deadline: 60 s (`viewer_silence`) without a message ends it; a pong counts, and
+    // pings go out three times per window.
+    let silence = viewer_silence();
     let up = async {
-        while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_secs(60), rx.next()).await {
+        while let Ok(Some(Ok(m))) = tokio::time::timeout(silence, rx.next()).await {
             let data = match m {
                 Message::Binary(b) => b,
                 Message::Close(_) => break,
@@ -843,7 +851,7 @@ async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant, wat
     };
     let down = async {
         let mut buf = vec![0u8; 64 * 1024];
-        let mut ping = tokio::time::interval(Duration::from_secs(20));
+        let mut ping = tokio::time::interval(silence / 3);
         loop {
             let m = tokio::select! {
                 r = vr.read(&mut buf) => match r {
