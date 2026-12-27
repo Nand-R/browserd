@@ -135,10 +135,10 @@ impl Browser {
 
     /// Unix socket of an x11vnc on this display, started on first use.
     pub async fn vnc_socket(&mut self, run_dir: &Path) -> Result<PathBuf> {
-        if let Some((child, sock)) = &mut self.vnc {
-            if matches!(child.try_wait(), Ok(None)) {
-                return Ok(sock.clone());
-            }
+        if let Some((child, sock)) = &mut self.vnc
+            && matches!(child.try_wait(), Ok(None))
+        {
+            return Ok(sock.clone());
         }
         let sock = run_dir.join(format!("vnc-{}.sock", self.profile));
         let _ = std::fs::remove_file(&sock);
@@ -267,7 +267,7 @@ pub async fn x_dialog_of(display: u32, owner: u32) -> Option<u32> {
         let (tree, _) = x.ask(15, &[owner]).await?;
         let (_, kids) = x.ask(15, &[u32_at(&tree, 8)]).await?; // the root's children, bottom to top
         let mut found = None;
-        for w in kids.chunks_exact(4).map(|c| u32_at(c, 0)) {
+        for w in kids.as_chunks::<4>().0.iter().map(|c| u32_at(c, 0)) {
             let Some((prop, data)) = x.ask(20, &[w, 68, 33, 0, 1]).await else { continue };
             if prop[1] == 32 && data.len() >= 4 && u32_at(&data, 0) == owner {
                 // GetWindowAttributes: map state 2 is shown.
@@ -427,10 +427,10 @@ async fn start_chrome(profile: &str, dir: &Path, display: u32) -> Result<(Child,
 /// restart or idle close. A new one is picked only if the saved one is taken.
 fn profile_port(dir: &Path) -> Result<u16> {
     let file = dir.join("bx-port");
-    if let Some(p) = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<u16>().ok()) {
-        if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
-            return Ok(p);
-        }
+    if let Some(p) = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<u16>().ok())
+        && std::net::TcpListener::bind(("127.0.0.1", p)).is_ok()
+    {
+        return Ok(p);
     }
     let p = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
     std::fs::write(&file, p.to_string())?;

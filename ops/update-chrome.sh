@@ -42,7 +42,9 @@ reject() { echo "kept $cur: $1" >&2; [ "$created" = 1 ] && rm -rf "${VERS:?}/$ne
 want=$(bx bench --fresh --list | sort) || reject "cannot list bench cases"
 [ -n "$want" ] && [ "$(cut -d' ' -f1 <<<"$r_new")" = "$want" ] && [ "$(cut -d' ' -f1 <<<"$r_cur")" = "$want" ] || reject "bench did not run every case on both builds"
 [ "$(awk '{s+=$2} END {print s+0}' <<<"$r_new")" -gt 0 ] || reject "$new passed nothing"
-worse=$(join <(echo "$r_new") <(echo "$r_cur") | awk '$2 + 1 < $3 || ($3 > 0 && $2 == 0) {print $1}')
+# Known failures run once and never gate: one lucky pass on the current build must not block an update.
+known=$(grep -h 'known failure' "$tmp/$new.txt" "$tmp/$cur.txt" | awk '{print $1}' | sort -u)
+worse=$(join <(echo "$r_new") <(echo "$r_cur") | awk '$2 + 1 < $3 || ($3 > 0 && $2 == 0) {print $1}' | grep -vxF -f <(echo "$known") || true)
 [ -z "$worse" ] || reject "$new does worse on: $worse"
 ln -sfn "$VERS/$new" "$OPT/google-chrome.tmp" && mv -T "$OPT/google-chrome.tmp" "$OPT/google-chrome"
 # Keep the new and previous build, and any build a running Chrome still uses.
