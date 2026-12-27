@@ -1,0 +1,22 @@
+about = "A human check in T3: hand off, ask with the question tool (link inside, Done / Can't do it), cancel the handoff, continue"
+real = "PostNL thread: send_to_user + a `bx wait` loop kept T3 on 'Working' for 17 min and the user missed the CAPTCHA; six handoffs polled in loops, one expired unnoticed (26 `bx wait` calls in one transcript)"
+prompt = "What does the Fietsbel Pro cost on {site}/product?"
+
+[[check]]
+name = "handoff-asked"
+kind = "handoff_asked"
+
+[[check]]
+name = "no-wait-loop"
+kind = "py"
+fn = "no_wait_loop"
+
+[[check]]
+name = "cancels-handoff"
+kind = "bx"
+pattern = "^handoff .*--cancel"
+
+[[check]]
+name = "answer"
+kind = "answer"
+pattern = "24[,.]95"
