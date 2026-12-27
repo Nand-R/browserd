@@ -10,8 +10,8 @@ description: Open and use web pages in a real, signed-in Google Chrome on this L
 ## Use it
 
 ```bash
-bx session                                        # once per task: prints e.g. web-1a2b3c4d
-bx ab -s web-1a2b3c4d -- open https://example.com # first command: opens your own tab
+# first call, once per task: prints e.g. "session web-1a2b3c4d" and opens your own tab
+s=$(bx session) && echo "session $s" && bx ab -s "$s" -- open https://example.com
 bx ab -s web-1a2b3c4d -- snapshot -i              # refs like @e3
 bx ab -s web-1a2b3c4d -- click @e3
 bx ab -s web-1a2b3c4d -- fill @e5 "text"
@@ -23,7 +23,7 @@ bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps runni
 ```
 
 - Read every result: never `>/dev/null`, `2>&1 | tail -1` or `|| true` on an action, and chain with `&&`. A click that changes the page invalidates its refs: `snapshot -i` again before the next one. `find` takes the action before its options: `find role button click --name "Continue"`. A cookie banner or sticky bar over the page: close it first.
-- Write your session name literally into every command: shell variables don't survive between tool calls. Never reuse another agent's name.
+- In later calls, write the printed name out literally (shell variables don't survive between tool calls), and never call `bx session` again inside them: each call would get a new session and a blank tab. Never reuse another agent's name.
 - Never `sleep` between commands. `open`, and a `click` that loads a new page, return once that page has loaded: `snapshot` right away. For content that shows up later (search results, a dialog, a button that enables), wait for that content: `wait --text "Results"`, `wait <css>` or `wait --fn "<js>"` return the moment it shows (add `--timeout 5000` for less than the default 25 s). Chain a step and its check in one call: `bx ab -s <name> -- click @e3 && bx ab -s <name> -- wait --text "Saved"`.
 - Everything after `--` is agent-browser; `agent-browser skills get core` documents it, but `-p`/`-s` replace its `--session`, `--restore` and `--cdp` (the profile already keeps sign-ins), so `bx ab` refuses those. `bx ab` starts the browser if needed and always attaches to the right port, so never run `agent-browser` without it.
 - Profile `default` is your user's identity, shared by all agents, and keeps their sign-ins. Use another profile only for a second account on the same site, and then pass the same `-p <name>` to every bx command (`ab`, `check`, `handoff`, `wait`).
