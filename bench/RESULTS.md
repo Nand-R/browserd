@@ -203,3 +203,19 @@ Sandbox `bx serve` (as `bench/handoff/run.sh`), 12 runs per cell, ms median / p9
 | repeat `bx handoff` | 10 / 14 | 10 / 13 |
 
 8 nice busy loops (16 cores, host load avg 13-21 from other users), before and after interleaved: dismiss in front 349-384 → 12-20, first handoff 446-456 → 49-68. With 24 tabs in their own windows: dismiss in front 331-385 → 15-22, first handoff 432-439 → 61-73. Covered and repeat calls didn't change beyond noise. `bench/handoff/run.sh` 0 failures.
+## 2026-12-26: `bx check` reads tabs in parallel
+
+`scan` read tabs one after another, each up to 3 s, within `/check`'s 20 s. A hung tab (a busy loop in a background tab; an `alert()` hangs only the visible tab, Chrome suppresses a covered page's) cost the full 3 s, so 8 hung tabs used up the deadline and healthy tabs behind them read "unknown". Now up to 16 tabs are read at once (`buffer_unordered`), output in the same order. Sandbox `bx serve`, data: URLs, 5 runs each:
+
+| Tabs | Before (median, range) | After | Healthy tabs read "unknown", before → after |
+|---|---|---|---|
+| 1 | 7 ms (7–8) | 8 ms (7–9) | 0 → 0 |
+| 50 | 36 ms (30–137) | 20 ms (16–42) | 0 → 0 |
+| 200 | 488 ms (190–531) | 99 ms (59–137) | 0 → 0 |
+| 50 + 1 hung | 3.03 s | 3.08 s | 0 → 0 |
+| 50 + 3 hung | 9.10 s | 3.11 s | 0 → 0 |
+| 50 + 8 hung | 20.0 s | 3.33 s | 11 → 0 |
+| 200 + 8 hung | 20.1 s | 3.54 s | 66 → 0 |
+| 50 + 8 hung, 16 busy cores | 20.1 s | 3.61 s | 17 → 0 |
+
+`bx wait` (one tab) unchanged: same times and answers on a pending, cancelled and hung-tab handoff. `bench/handoff/run.sh` 0 failures; `bx bench --fresh` all 3/3 but the known DataDome cases (cf-antibot 2/3 in the burst, then 3/3 alone).

@@ -464,21 +464,37 @@ async fn tabs(app: &App, profile: &str, deadline: Instant, only: Option<String>)
 }
 
 /// Tab states with only each URL's origin: other agents' tabs may hold tokens or private pages.
+/// Tabs are read concurrently, so a few hung tabs cost one 3 s wait, not one each.
 async fn scan(cdp: Arc<crate::cdp::Cdp>, deadline: Instant, only: Option<String>) -> Result<Value> {
-    let mut out = vec![];
-    for p in cdp.pages().await? {
-        let id = p["targetId"].as_str().unwrap_or_default();
-        if only.as_ref().is_some_and(|o| o != id) {
-            continue;
+    let pages: Vec<Value> = cdp.pages().await?.into_iter().filter(|p| only.as_ref().is_none_or(|o| p["targetId"] == o.as_str())).collect();
+    let ids: Vec<String> = pages.iter().map(|p| p["targetId"].as_str().unwrap_or_default().to_string()).collect();
+    let states = in_order(ids.into_iter().map(|id| {
+        let cdp = cdp.clone();
+        async move {
+            // A tab stuck on an alert or a hung renderer must not stall `bx check` / `bx wait`.
+            let left = deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(3));
+            if left.is_zero() { None } else { cdp.eval(&id, DETECT, left).await.ok() }
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or("unknown".into())
         }
-        // A tab stuck on an alert or a hung renderer must not stall `bx check` / `bx wait`.
-        let left = deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(3));
-        let state = if left.is_zero() { None } else { cdp.eval(id, DETECT, left).await.ok() }
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or("unknown".into());
-        out.push(json!({ "origin": origin(p["url"].as_str().unwrap_or_default()), "state": state }));
-    }
-    Ok(json!(out))
+    }))
+    .await;
+    let out = pages.iter().zip(states).map(|(p, state)| json!({ "origin": origin(p["url"].as_str().unwrap_or_default()), "state": state }));
+    Ok(json!(out.collect::<Vec<_>>()))
+}
+
+/// Tabs read at once: enough that hung tabs don't queue, few enough that a 200-tab profile
+/// doesn't open 200 CDP sessions together.
+const SCAN_PARALLEL: usize = 16;
+
+/// Runs `futs` with at most `SCAN_PARALLEL` at a time and returns their outputs in input order.
+/// Unordered underneath, so one slow future never holds back the ones behind it.
+async fn in_order<T>(futs: impl Iterator<Item = impl Future<Output = T>>) -> Vec<T> {
+    use futures_util::StreamExt;
+    let indexed = futs.enumerate().map(|(i, f)| async move { (i, f.await) });
+    let mut done: Vec<(usize, T)> = futures_util::stream::iter(indexed).buffer_unordered(SCAN_PARALLEL).collect().await;
+    done.sort_unstable_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, v)| v).collect()
 }
 
 /// `https://host:port` for web URLs, else just the scheme (`data:`, `about:`, `chrome:`).
@@ -880,4 +896,32 @@ async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant, wat
         }
     };
     tokio::select! { _ = up => {}, _ = down => {}, _ = tokio::time::sleep_until(deadline.into()) => {} }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Output keeps input order, and slow items run alongside fast ones instead of in front of them.
+    #[tokio::test]
+    async fn in_order_is_ordered_bounded_and_unblocked() {
+        let running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let peak = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let t0 = tokio::time::Instant::now();
+        // 40 items; every 10th "hangs" for 300 ms, the rest take 1 ms.
+        let out = in_order((0..40).map(|i| {
+            let (running, peak) = (running.clone(), peak.clone());
+            async move {
+                let n = running.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(n, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(if i % 10 == 0 { 300 } else { 1 })).await;
+                running.fetch_sub(1, Ordering::SeqCst);
+                i
+            }
+        }))
+        .await;
+        assert_eq!(out, (0..40).collect::<Vec<_>>());
+        assert_eq!(peak.load(Ordering::SeqCst), SCAN_PARALLEL);
+        assert!(t0.elapsed() < Duration::from_millis(600), "hung items ran one after another: {:?}", t0.elapsed());
+    }
 }
