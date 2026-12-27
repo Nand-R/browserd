@@ -244,24 +244,25 @@ async fn reaper(app: App) {
         for (name, s) in all_slots(&app) {
             let Ok(mut guard) = s.try_lock() else { continue }; // busy: launching, closing, in use
             let Some(live) = guard.as_mut() else { continue };
-            if let Some(h) = &mut live.handoff {
-                if h.state == HandoffState::Pending && h.created.elapsed() > handoff_ttl() {
-                    h.end(HandoffState::Expired);
-                    app.tokens.lock().unwrap().remove(&h.token);
-                    live.browser.stop_vnc();
-                }
+            if let Some(h) = &mut live.handoff
+                && h.state == HandoffState::Pending
+                && h.created.elapsed() > handoff_ttl()
+            {
+                h.end(HandoffState::Expired);
+                app.tokens.lock().unwrap().remove(&h.token);
+                live.browser.stop_vnc();
             }
             let dead = !live.browser.alive();
             if !dead && live.browser.cdp.pages().await.unwrap_or_default().iter().any(|p| p["attached"] == true) {
                 live.touched = Instant::now();
             }
             let pending = live.handoff.as_ref().is_some_and(|h| h.state == HandoffState::Pending);
-            if dead || (!pending && live.touched.elapsed() > idle) {
-                if let Some(live) = guard.take() {
-                    eprintln!("bx: closing {name} ({})", if dead { "exited" } else { "idle" });
-                    live.handoff.iter().for_each(|h| retire(&app, h));
-                    live.browser.close().await;
-                }
+            if (dead || (!pending && live.touched.elapsed() > idle))
+                && let Some(live) = guard.take()
+            {
+                eprintln!("bx: closing {name} ({})", if dead { "exited" } else { "idle" });
+                live.handoff.iter().for_each(|h| retire(&app, h));
+                live.browser.close().await;
             }
         }
     }
@@ -339,13 +340,12 @@ async fn ensure(app: &App, profile: &str) -> Result<Slot> {
     }
     let s = slot(app, profile);
     let mut guard = s.lock().await;
-    if let Some(live) = guard.as_mut() {
-        if !live.browser.alive() {
-            if let Some(dead) = guard.take() {
-                dead.handoff.iter().for_each(|h| retire(app, h));
-                dead.browser.close().await;
-            }
-        }
+    if let Some(live) = guard.as_mut()
+        && !live.browser.alive()
+        && let Some(dead) = guard.take()
+    {
+        dead.handoff.iter().for_each(|h| retire(app, h));
+        dead.browser.close().await;
     }
     if guard.is_none() {
         // Checked again under the slot lock: shutdown may have snapshotted the slots meanwhile.
