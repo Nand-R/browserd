@@ -63,6 +63,11 @@ pub fn render_flags() -> &'static [&'static str] {
     if render_node && vulkan_driver { GPU } else { SOFTWARE }
 }
 
+/// A tab that holds nothing of anyone's: Chrome's blank and new-tab pages.
+pub fn blank_tab(url: &str) -> bool {
+    matches!(url, "about:blank" | "chrome://newtab/" | "chrome://new-tab-page/")
+}
+
 pub struct Browser {
     pub profile: String,
     pub display: u32,
@@ -110,7 +115,7 @@ impl Browser {
     /// Tabs left by earlier sessions would reload under Nand's cookies and pile up: once session
     /// restore settles (`Settle`), keep only one blank tab. Polls every 25 ms, for at most ~2 s.
     async fn close_restored_tabs(&self) {
-        let blank = |p: &serde_json::Value| matches!(p["url"].as_str(), Some("about:blank" | "chrome://newtab/" | "chrome://new-tab-page/"));
+        let blank = |p: &serde_json::Value| p["url"].as_str().is_some_and(blank_tab);
         let mut pages: Vec<serde_json::Value> = vec![];
         let mut settle = Settle::default();
         for _ in 0..80 {
