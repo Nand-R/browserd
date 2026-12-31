@@ -1,4 +1,4 @@
 url = "https://allegro.pl/listing?string=rower"
 pass_js = "!document.querySelector('iframe[src*=\"captcha-delivery\"]') && document.querySelectorAll('a[href*=\"/oferta/\"]').length > 0"
 note = "DataDome: Allegro search"
-known_failure = "DataDome blocks this host, even plain Chrome; a MacBook on another home connection passes (bench/RESULTS.md 2026-12-04)"
+known_failure = "DataDome lets this host through only some of the time (1/3 on 2026-12-31, bench/RESULTS.md)"

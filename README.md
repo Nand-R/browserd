@@ -21,7 +21,8 @@ Measured here, not assumed ([bench/RESULTS.md](bench/RESULTS.md)). What decides 
 2. No `--enable-automation`; `--disable-blink-features=AutomationControlled`.
 3. Timezone matching the exit IP (`BX_TZ`, default `Europe/Amsterdam`; a server's UTC fails Cloudflare).
 4. No `Runtime.enable`: Kasada (and open detectors) catch it, though Cloudflare doesn't. The relay answers agents' `Runtime.enable` itself, so agent-browser's `console`, `errors` and `eval` inside a selected `frame` don't work.
-5. WebGL on a real GPU: since late December 2026 Cloudflare's challenge never clears with software WebGL, not even in plain Chrome. `bx list` shows `"gpu": true`, or why not (`gpu_off_because`); to enable it, see [Known limits](#known-limits).
+5. WebGL on a real GPU: with software WebGL, Cloudflare's challenge no longer clears (seen 2026-12-31; it still did on 2026-12-05), not even in plain Chrome. `bx list` shows `"gpu": true`, or why not (`gpu_off_because`); to enable it, see [Known limits](#known-limits).
+6. A window 2 px narrower than the screen: DataDome blocks a page as wide as the screen (Tripadvisor).
 
 ## Parts
 | Path | What |

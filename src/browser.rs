@@ -20,6 +20,9 @@ use crate::cdp::Cdp;
 use crate::relay::{self, Relay};
 
 pub const SCREEN: (u32, u32) = (1920, 1080);
+/// Chrome's window, 2 px narrower than the screen: DataDome blocks a page as wide as the screen or
+/// 1 px less, which a full-width window gives (bench/RESULTS.md, 2026-12-31).
+const WINDOW: (u32, u32) = (SCREEN.0 - 2, SCREEN.1);
 
 pub fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default())
@@ -424,7 +427,7 @@ async fn start_chrome(profile: &str, dir: &Path, display: u32) -> Result<(Child,
         .args([
             format!("--user-data-dir={}", dir.display()),
             format!("--remote-debugging-port={port}"),
-            format!("--window-size={},{}", SCREEN.0, SCREEN.1),
+            format!("--window-size={},{}", WINDOW.0, WINDOW.1),
         ])
         .args([
             "--window-position=0,0",
