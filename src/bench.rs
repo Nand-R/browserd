@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::browser::{Browser, DETECT, data_dir};
+use crate::browser::{Browser, DETECT, Render, data_dir};
 use crate::cdp::Cdp;
 
 #[derive(Deserialize)]
@@ -81,6 +81,9 @@ pub async fn run(names: Vec<String>, runs: u32, fresh_only: bool, list: bool) ->
     let results = data_dir().join("bench.jsonl");
     std::fs::create_dir_all(data_dir())?;
     let mut all_pass = true;
+    if let Render::Software(why) = Render::detect() {
+        println!("WebGL runs in software ({why}): expect the Cloudflare cases to fail");
+    }
     println!("{:<22} {:<8} runs (state, seconds)", "case", "result");
     for (name, case) in &cases {
         // A known failure sits out the 45 s poll on every run and can't fail the bench: once is
