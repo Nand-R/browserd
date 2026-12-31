@@ -35,7 +35,7 @@ Follow-up A/B tests (2 runs × both CF pages each, real Chrome 158 headful on Xv
 1. **Timezone must match the IP** (NL home IP → Europe/Amsterdam). The server's UTC fails.
 2. **No automation flags**: no `--enable-automation`, `--disable-blink-features=AutomationControlled` (so `navigator.webdriver` is false).
 3. **Headful.** Headless fails even with the above (`HeadlessChrome` in UA and client hints).
-4. Not needed on these sites: a GPU (headful Chrome on Xvfb exposes *no* WebGL and still passes), `nl-NL` languages, aged profiles, avoiding `Runtime.enable`.
+4. Not needed on these sites: a GPU (headful Chrome on Xvfb exposes *no* WebGL and still passes; no longer true, see 2026-12-31), `nl-NL` languages, aged profiles, avoiding `Runtime.enable`.
 
 So whoever launches Chrome decides the outcome; any CDP client can drive it afterwards.
 - Camoufox (Firefox, C++-level spoofing) passes everything, headless too, but it fakes the GPU ("Apple M1" on Linux) and is beta.
