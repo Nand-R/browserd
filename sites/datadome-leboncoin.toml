@@ -2,4 +2,3 @@
 url = "https://www.leboncoin.fr/recherche?text=velo"
 pass_js = "!document.querySelector('iframe[src*=\"captcha-delivery\"]') && /annonces/i.test(document.body.innerText)"
 note = "DataDome: leboncoin search"
-known_failure = "DataDome blocks this host, even plain Chrome; a MacBook on another home connection passes (bench/RESULTS.md 2026-12-04)"

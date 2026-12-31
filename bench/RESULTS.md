@@ -345,3 +345,21 @@ Why the GPU was lost: the udev rule from the README had two bugs. It ran `setfac
 The live view wasn't at fault as far as tests show: real clicks through x11vnc register (`bench/handoff/run.sh`, 0 failures). The checkbox itself was not clicked in a test, so what it answered the maintainer is not known.
 
 Checks, GPU on: `bx bench --fresh` (3 runs, in four parallel groups): every case 3/3 but google-atc 2/3 (a page-load timeout under that load; 3/3 alone). DataDome, 1 run each: allegro, g2 and leboncoin pass, tripadvisor still blocked. Signed-in cases 1/1 each. Both myfloridalicense pages open on the running service without a click.
+## 2026-12-31: DataDome blocks a page as wide as the screen
+
+datadome-tripadvisor had never passed here ("Access is temporarily restricted"), not even in plain Chrome with the GPU on. The IP is fine: a MacBook's Chrome passed 2/2 on its own connection and 2/2 through this host's. Plain Chrome here, no debugging port, 1920×1080 Xvfb, fresh profile, one run at a time:
+
+| Window asked for | Page width | Result |
+|---|---|---|
+| 1920×1080 | 1919 | 0/4 (one without the GPU flags) |
+| 1920×1040 | 1920 | 0/3 |
+| 1918×1080 | 1918 | 1/1 |
+| 1500×950 | 1500 | 2/2 |
+| 1920×1080, with openbox and tint2 | 1911 | 1/1 |
+| 1500×950, with openbox and tint2 | – | 4/4 (one in software WebGL, one with Dutch as the language) |
+
+The same 1500×950 setup on Xvnc instead of Xvfb was blocked (0/1), not looked into. Why DataDome minds the width is not known; the table only shows where it flips.
+
+bx's window is now 1918×1080. Old and new build in turns: tripadvisor 0/3 → 6/6 (9/9 in all on the new one). Cloudflare is no worse: cf-turnstile and cf-myfloridalicense together 13/16 old, 16/16 new.
+
+`bx bench` on every fresh case, 3 runs in parallel groups: all 3/3 but cf-turnstile and cf-myfloridalicense 2/3 (burst noise, see the turns above) and allegro 1/3. g2 and leboncoin 3/3; both had also passed 1/1 before this change, so that isn't its doing. Allegro stays a known failure. `bench/handoff/run.sh` 0 failures.
