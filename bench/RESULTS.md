@@ -322,3 +322,26 @@ Cold opens at 20k files grew with the tabs earlier `close`d sessions left behind
 Bad conditions, all pass: 10 sessions closing at once (all tabs and files gone, Chrome up); `close` while another session on the profile is mid-command (that `wait 6000` + `get url` succeeds on its own tab); `close` run twice (second exits 0, touches nothing); a session switched onto another session's tab with `tab <id>` (that tab stays); a pending handoff on the tab (tab and files kept until the handoff ends, then the next `close` frees them); the last tab (a blank one replaces it); the user's own tab stays. Pages' popups and agent-browser's extra blank tabs from concurrent first commands are not the session's tab and stay, as before.
 
 `bx bench --fresh` 3 runs: all 3/3 but the known DataDome failures (allegro, g2, tripadvisor 0/3; leboncoin 2/3). `bench/handoff/run.sh` 0 failures. Not done: closing agent tabs before the reaper or `bx stop` closes the browser (`close_restored_tabs` already handles them at the next start).
+## 2026-12-31: Cloudflare now needs the GPU (cf-myfloridalicense)
+
+www2.myfloridalicense.com stayed on "Just a moment...", then showed a Turnstile checkbox; the maintainer didn't get past it in the live view either. The three existing Cloudflare cases failed too (0/3 each; all 3/3 on 2026-12-27), while Kasada, HUMAN and reCAPTCHA v3 passed. So it was neither this site's setting nor bx: plain Chrome with no debugging port was stuck as well, also with the previous Chrome build (159.0.8154.58), with TZ=UTC, and with WebGL off.
+
+The IP is fine: Chrome 158 on a MacBook passed both pages 4/4 on its own connection and 4/4 through this host's connection (`ssh -D`).
+
+What changed was the reboot on 2026-12-28: Chrome lost the GPU and fell back to SwiftShader. Same host, IP and Chrome 159:
+
+| | GPU | software WebGL |
+|---|---|---|
+| plain Chrome, cf-turnstile page | 1/1, 4 s | 0/2 |
+| bx, cf-turnstile | 1/1 | 0/4 |
+| bx, cf-antibot | 2/2 | 0/5 |
+| bx, cf-background-tab | 2/2 | 0/3 |
+| bx, cf-myfloridalicense | 3/4 | 0/1 |
+
+On 2026-12-05 software WebGL still passed (cf-turnstile 5/5), so Cloudflare got stricter since; when is unknown, because every run from then to the reboot had the GPU. A host without a usable GPU should now expect to fail Cloudflare's challenge.
+
+Why the GPU was lost: the udev rule from the README had two bugs. It ran `setfacl` on `/dev/%k` (`/dev/renderD128`), but the node is `/dev/dri/renderD128`, so it failed at the reboot (the journal shows `setfacl` exit 1); until then a grant made by hand had probably hidden it. And from a `70-` file, a grant is cleared again by systemd's `uaccess` step in `73-seat-late.rules`. The README's rule now uses `$devnode` in a `99-` file; on this host, replaying the device's `add` event with it gives the user access. `bx list` now says why the GPU is off (`gpu_off_because`), and `bx bench` prints it first.
+
+The live view wasn't at fault as far as tests show: real clicks through x11vnc register (`bench/handoff/run.sh`, 0 failures). The checkbox itself was not clicked in a test, so what it answered the maintainer is not known.
+
+Checks, GPU on: `bx bench --fresh` (3 runs, in four parallel groups): every case 3/3 but google-atc 2/3 (a page-load timeout under that load; 3/3 alone). DataDome, 1 run each: allegro, g2 and leboncoin pass, tripadvisor still blocked. Signed-in cases 1/1 each. Both myfloridalicense pages open on the running service without a click.

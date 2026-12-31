@@ -44,23 +44,42 @@ pub fn timezone() -> String {
 /// How Chrome draws WebGL. On a GPU this user can open, with a hardware Vulkan driver installed
 /// (`mesa-vulkan-drivers`): ANGLE on Vulkan, so WebGL runs on the GPU and Chrome's own compositing
 /// stays off Vulkan (Skia on Vulkan fails under Xvfb, which has no DRI3, and retries forever).
-/// Otherwise SwiftShader, in software: ~13 cores for 9 fps on a WebGL stress page where the
-/// Radeon 780M gives 61 fps for 0.7 (bench/RESULTS.md). `BX_GPU=0` forces software.
-pub fn render_flags() -> &'static [&'static str] {
-    const GPU: &[&str] = &["--use-angle=vulkan", "--disable-features=Vulkan", "--ignore-gpu-blocklist"];
-    const SOFTWARE: &[&str] = &["--enable-unsafe-swiftshader"];
-    if std::env::var("BX_GPU").is_ok_and(|v| v == "0") {
-        return SOFTWARE;
+/// Otherwise SwiftShader, in software, which Cloudflare's challenge doesn't let through
+/// (bench/RESULTS.md, 2026-12-31) and which is slow. `BX_GPU=0` forces software.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Render {
+    Gpu,
+    /// In software, and why.
+    Software(&'static str),
+}
+
+impl Render {
+    /// Read at every launch: access to the GPU can come and go while the service runs.
+    pub fn detect() -> Render {
+        if std::env::var("BX_GPU").is_ok_and(|v| v == "0") {
+            return Render::Software("BX_GPU=0");
+        }
+        let nodes: Vec<PathBuf> = std::fs::read_dir("/dev/dri").into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("renderD")).map(|e| e.path()).collect();
+        if nodes.is_empty() {
+            return Render::Software("no GPU: no /dev/dri/renderD*");
+        }
+        if !nodes.iter().any(|n| std::fs::OpenOptions::new().read(true).write(true).open(n).is_ok()) {
+            return Render::Software("no permission to open /dev/dri/renderD* (README, Known limits)");
+        }
+        // lvp is Mesa's software Vulkan: no better than SwiftShader.
+        let vulkan_driver = ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"].iter().flat_map(std::fs::read_dir).flatten().flatten().any(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.ends_with(".json") && !name.starts_with("lvp")
+        });
+        if vulkan_driver { Render::Gpu } else { Render::Software("no hardware Vulkan driver (apt install mesa-vulkan-drivers)") }
     }
-    let render_node = std::fs::read_dir("/dev/dri").into_iter().flatten().flatten().any(|e| {
-        e.file_name().to_string_lossy().starts_with("renderD") && std::fs::OpenOptions::new().read(true).write(true).open(e.path()).is_ok()
-    });
-    // lvp is Mesa's software Vulkan: no better than SwiftShader.
-    let vulkan_driver = ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"].iter().flat_map(std::fs::read_dir).flatten().flatten().any(|e| {
-        let name = e.file_name().to_string_lossy().into_owned();
-        name.ends_with(".json") && !name.starts_with("lvp")
-    });
-    if render_node && vulkan_driver { GPU } else { SOFTWARE }
+
+    fn flags(self) -> &'static [&'static str] {
+        match self {
+            Render::Gpu => &["--use-angle=vulkan", "--disable-features=Vulkan", "--ignore-gpu-blocklist"],
+            Render::Software(_) => &["--enable-unsafe-swiftshader"],
+        }
+    }
 }
 
 /// A tab that holds nothing of anyone's: Chrome's blank and new-tab pages.
@@ -421,7 +440,7 @@ async fn start_chrome(profile: &str, dir: &Path, display: u32) -> Result<(Child,
             "--disable-background-timer-throttling",
             "--disable-backgrounding-occluded-windows",
         ])
-        .args(render_flags())
+        .args(Render::detect().flags())
         .env_clear()
         .envs(["HOME", "PATH", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"].into_iter().filter_map(|k| std::env::var(k).ok().map(|v| (k, v))))
         .env("DISPLAY", format!(":{display}"))
